@@ -134,6 +134,16 @@ class AlignFramesConfig(BaseAlignmentConfig):
         to 2 or 4 for very large (e.g. super-resolution) movies to reduce peak GPU
         memory. Only affects the whole-image pre-pass seed, not the patch-based local
         optimizer. Default is 1 (no downsampling).
+    max_frame_jump: float | None
+        Largest shift, in Angstroms, a frame may make away from the trajectory of its
+        neighbours. Real motion between consecutive frames is a few Angstroms at most,
+        while a frame aligned to a spurious far-off correlation peak jumps hundreds.
+        Walking outward from the XC pre-pass reference frame, any frame further than
+        this from the trajectory so far is held on that trajectory and re-searched
+        within this distance using detail finer than 30 A only (in the early frames of
+        a charging lamella, coarser contrast is inverted). Frames that re-search
+        places are left out of the local fit and placed the same way after it. The
+        final field is checked for jumps too. None turns the guard off. Default 50.
     """
 
     patch_shape: tuple[PositiveInt, PositiveInt] = (1024, 1024)
@@ -142,6 +152,7 @@ class AlignFramesConfig(BaseAlignmentConfig):
     frequency_range: tuple[PositiveFloat, PositiveFloat] = (300, 10)
     use_xc_prepass: bool = True
     xc_prepass_downsample_factor: PositiveInt = 1
+    max_frame_jump: PositiveFloat | None = 50.0
 
     @field_validator("frequency_range")  # type: ignore[misc]
     @classmethod
