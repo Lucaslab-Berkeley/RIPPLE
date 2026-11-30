@@ -26,7 +26,10 @@ class BaseAlignmentConfig(BaseModelTeamTomo):
     Parameters
     ----------
     deformation_field_resolution: tuple[int, int, int]
-        Resolution of the deformation field in pixels (nt, nh, nw).
+        Resolution of the deformation field in pixels (nt, nh, nw). The motion is
+        only fitted at the movie's frame times, so ``nt`` above the number of frames
+        adds nothing; frame alignment rebuilds such a field with one time knot per
+        frame (see :mod:`ripple.core.frame_times`).
     deformation_field_path: Optional[str]
         Path to the deformation field CSV file. If None, the backend initialises
         shifts to zero.

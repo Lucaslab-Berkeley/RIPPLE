@@ -4,7 +4,10 @@ Each movie is prepared as in its alignment run, warped with the deformation fiel
 run saved, and summed with ``output_config.dose_weighting``: ``gg`` (Grant &
 Grigorieff, as the alignment run's ``dw_sum``), ``default`` (per-frame B-factors from
 the default exposure curve), or a frame weight table from
-``programs/frame_weights/run_estimate_frame_weights.py``.
+``programs/frame_weights/run_estimate_frame_weights.py``. With
+``output_config.output_eer_grouping``, an EER movie is summed at that many EER frames
+per frame instead of the alignment's grouping, each frame corrected with the field at
+its centre in time.
 
 Usage::
 

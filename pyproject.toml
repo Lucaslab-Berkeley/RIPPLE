@@ -161,7 +161,7 @@ pretty = true
 
 # module specific overrides
 [[tool.mypy.overrides]]
-module = ["yaml", "yaml.*"]
+module = ["yaml", "yaml.*", "h5py", "h5py.*"]
 ignore_missing_imports = true
 
 # https://coverage.readthedocs.io/

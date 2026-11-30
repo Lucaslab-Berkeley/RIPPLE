@@ -10,6 +10,8 @@ from ripple.core.prepare_movie import DEFAULT_PREP_CHUNK_SIZE, prepare_movie
 from ripple.utils.data_io import (
     DEFAULT_EER_RENDER_CHUNK_SIZE,
     DEFAULT_FRAME_SUM_CHUNK_SIZE,
+    count_eer_frames,
+    eer_frames_per_frame,
     load_tensor_from_path,
     render_eer_to_tensor,
     sum_movie_frames,
@@ -198,6 +200,73 @@ class MovieConfig(BaseModelTeamTomo):
         return self.pixel_size * int(self.super_resolution_factor)
 
     @property
+    def is_eer(self) -> bool:
+        """Whether the movie is an EER file (any case)."""
+        return self.movie_path is not None and self.movie_path.lower().endswith(".eer")
+
+    def eer_grouping(self) -> tuple[int, int]:
+        """The EER movie's frame count and how :attr:`movie` groups its frames.
+
+        Reads only the file's page count.
+
+        Returns
+        -------
+        tuple[int, int]
+            ``(n_eer_frames, eer_frames_per_frame)``: EER frames in the file, and
+            EER frames summed into each frame of :attr:`movie` (``n_eer_frames //
+            eer_frames_per_frame`` frames; a final partial group is dropped).
+
+        Raises
+        ------
+        ValueError
+            If the movie is not an EER file, or `fluence` or `fluence_per_frame` is
+            not positive.
+        """
+        if not self.is_eer:
+            raise ValueError(f"Not an EER movie: {self.movie_path}")
+        if self.fluence <= 0 or self.fluence_per_frame <= 0:
+            raise ValueError(
+                "Grouping EER frames needs a positive fluence and fluence_per_frame"
+            )
+        assert self.movie_path is not None
+        n_eer_frames = count_eer_frames(self.movie_path)
+        per_frame = eer_frames_per_frame(
+            n_eer_frames, self.fluence_per_frame, self.fluence
+        )
+        return n_eer_frames, per_frame
+
+    def with_eer_grouping(
+        self, grouping: int, n_eer_frames: int | None = None
+    ) -> "MovieConfig":
+        """A copy whose :attr:`movie` sums `grouping` EER frames per frame.
+
+        Its `fluence_per_frame` is the exposure of that many EER frames, ``fluence /
+        n_eer_frames`` each (the nominal exposure spread evenly over the EER
+        frames), so dose weighting uses the exposure of the frames as rendered.
+
+        Parameters
+        ----------
+        grouping : int
+            EER frames per rendered frame.
+        n_eer_frames : int | None
+            EER frames in the file, if known; else read from the file.
+
+        Returns
+        -------
+        MovieConfig
+            The copy (same movie, gain, dark, mask and preparation).
+        """
+        if grouping < 1:
+            raise ValueError(f"grouping must be positive, got {grouping}")
+        if n_eer_frames is None:
+            n_eer_frames, _ = self.eer_grouping()
+        fluence_per_frame = grouping * self.fluence / n_eer_frames
+        copy: MovieConfig = self.model_copy(
+            update={"fluence_per_frame": fluence_per_frame}
+        )
+        return copy
+
+    @property
     def movie(self) -> torch.Tensor:
         """Get the raw movie tensor, in the file's dtype (e.g. uint16 for EER).
 
@@ -206,7 +275,7 @@ class MovieConfig(BaseModelTeamTomo):
         """
         if not self.movie_path:
             raise ValueError("Movie path is not set.")
-        if self.movie_path.lower().endswith(".eer"):
+        if self.is_eer:
             return render_eer_to_tensor(
                 self.movie_path,
                 self.fluence_per_frame,

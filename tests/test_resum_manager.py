@@ -11,10 +11,16 @@ import pytest
 import torch
 from torch_motion_correction import DeformationField, correct_motion
 
-from ripple.config import ComputationalConfig, MovieConfig, OutputConfig
+from ripple.config import (
+    AlignFramesConfig,
+    ComputationalConfig,
+    MovieConfig,
+    OutputConfig,
+)
 from ripple.core.dose_weighting import movie_frame_weight_table
+from ripple.core.frame_times import field_at_frames
 from ripple.core.generate_image import generate_dose_weighted_image
-from ripple.managers import ResumManager, manager_utils
+from ripple.managers import AlignFramesManager, ResumManager, manager_utils
 
 PROGRAMS_DIR = Path(__file__).resolve().parents[1] / "programs"
 N_FRAMES, H, W = 6, 32, 28
@@ -177,3 +183,202 @@ def test_resum_directory_prefixes_stems_and_skips(tmp_path, capsys):
         _read(out / "a_dw_sum.mrc").ravel().numpy(),
     )[0, 1]
     assert corr > 1 - 1e-6
+
+
+# ---------------------------------------------------------------------------
+# Fields valid at any time, and sums at a finer EER grouping
+# ---------------------------------------------------------------------------
+
+
+def _align_run(tmp_path, movie_path, field, stem="run"):
+    """An alignment run's outputs from `field` (HDF5): rebuilt and saved by RIPPLE."""
+    manager = AlignFramesManager(
+        computational_config=ComputationalConfig(gpu_id="cpu"),
+        movie_config=_movie_config(movie_path),
+        output_config=OutputConfig(
+            dw_sum_output_path=str(tmp_path / f"{stem}_dw_sum.mrc"),
+            deformation_field_output_path=str(tmp_path / f"{stem}_field.h5"),
+        ),
+        alignment_config=AlignFramesConfig(
+            deformation_field_resolution=field.resolution
+        ),
+    )
+    manager.correct_and_save(manager.prepare_movie(), field, None)
+    return tmp_path / f"{stem}_field.h5", tmp_path / f"{stem}_dw_sum.mrc"
+
+
+def _older_run(tmp_path, movie_path, field):
+    """Outputs of a run before fields were rebuilt: the field saved as estimated."""
+    movie_config = _movie_config(movie_path)
+    movie, gain, dark, mask = manager_utils.load_missing_tensors(
+        ComputationalConfig(gpu_id="cpu"), movie_config
+    )
+    prepared = movie_config.prepare(movie, gain, dark, mask=mask, device="cpu")
+    corrected = correct_motion(
+        image=prepared, deformation_field=field, pixel_spacing=1.1, device="cpu"
+    )
+    out = OutputConfig(dw_sum_output_path=str(tmp_path / "old_dw_sum.mrc"))
+    manager_utils.save_results(out, movie_config, corrected, field, prepared, None)
+    field.to_hdf5(tmp_path / "old_field.h5")  # no frame count recorded
+    return tmp_path / "old_field.h5", tmp_path / "old_dw_sum.mrc"
+
+
+@pytest.mark.parametrize("run", [_align_run, _older_run])
+def test_resum_at_the_alignment_frames_reproduces_the_run_exactly(
+    tmp_path, frame_time_field, run
+):
+    # A field with more time knots than frames, as the optimiser leaves it: saved
+    # rebuilt by an alignment run now, or as estimated by an older run
+    case = frame_time_field(n_frames=N_FRAMES)
+    movie_path = _write_movie(tmp_path / "movie.mrc")
+    field_path, dw_sum_path = run(tmp_path, movie_path, case.field)
+    manager = ResumManager(
+        computational_config=ComputationalConfig(gpu_id="cpu"),
+        movie_config=_movie_config(movie_path),
+        deformation_field_path=str(field_path),
+        output_config=OutputConfig(dw_sum_output_path=str(tmp_path / "resum.mrc")),
+    )
+    manager.run()
+    assert torch.equal(_read(tmp_path / "resum.mrc"), _read(dw_sum_path))
+
+
+def test_rebuilt_field_gives_the_same_sum_as_the_estimated_field(
+    tmp_path, frame_time_field
+):
+    # At the alignment's frames, rebuilding between frame times changes nothing
+    case = frame_time_field(n_frames=N_FRAMES)
+    movie_path = _write_movie(tmp_path / "movie.mrc")
+    new_field_path, new_sum = _align_run(tmp_path, movie_path, case.field)
+    _, old_sum = _older_run(tmp_path, movie_path, case.field)
+    assert DeformationField.from_hdf5(new_field_path).resolution[0] == N_FRAMES
+    old = _read(old_sum)
+    assert torch.allclose(_read(new_sum), old, atol=1e-4 * old.abs().max())
+
+
+# EER: 26 EER frames of 0.25 e-/A^2; the alignment grouped 6 per frame (4 frames)
+N_EER, EER_DOSE, ALIGN_GROUPING = 26, 0.25, 6
+
+
+def _eer_frames(seed: int = 0) -> np.ndarray:
+    return np.random.default_rng(seed).poisson(0.4, size=(N_EER, H, W))
+
+
+def _eer_movie_config(**kw) -> MovieConfig:
+    values = {
+        "movie_path": "movie.eer",
+        "pixel_size": 1.1,
+        "fluence": N_EER * EER_DOSE,
+        "fluence_per_frame": ALIGN_GROUPING * EER_DOSE,
+        "voltage": 300.0,
+    }
+    values.update(kw)
+    return MovieConfig(**values)
+
+
+def test_finer_resum_corrects_each_frame_at_its_centre(
+    tmp_path, frame_time_field, fake_eer, monkeypatch
+):
+    fake = fake_eer(_eer_frames())
+    n_align = N_EER // ALIGN_GROUPING
+    case = frame_time_field(n_frames=n_align, spatial_shape=(2, 2))
+    field_path = tmp_path / "field.h5"
+    manager_utils.save_deformation_field(case.field, field_path, n_align)
+    calls = []
+
+    def spy(**kw):
+        calls.append(kw)
+        return correct_motion(**kw)
+
+    monkeypatch.setattr(manager_utils, "correct_motion", spy)
+    grouping = 4  # 6 frames of 4 EER frames (24 of the 26)
+    manager = ResumManager(
+        computational_config=ComputationalConfig(gpu_id="cpu"),
+        movie_config=_eer_movie_config(),
+        deformation_field_path=str(field_path),
+        output_config=OutputConfig(
+            dw_sum_output_path=str(tmp_path / "fine_dw_sum.mrc"),
+            motion_corrected_movie_output_path=str(tmp_path / "fine_movie.mrc"),
+            output_eer_grouping=grouping,
+        ),
+    )
+    manager.run()
+
+    (call,) = calls
+    n_out = N_EER // grouping
+    assert call["image"].shape[0] == n_out
+    assert fake.render_calls == [pytest.approx(grouping * EER_DOSE)]
+    # frame k covers EER frames [4 k, 4 k + 4); alignment frame i is centred at
+    # EER frame 6 i + 3; the first and last frames lie past the alignment's
+    positions = (torch.arange(n_out) * grouping + grouping / 2 - 3) / 6
+    assert positions[0] < 0 and positions[-1] > n_align - 1
+    torch.testing.assert_close(
+        field_at_frames(call["deformation_field"], n_out),
+        case.motion(positions),
+        atol=1e-3,
+        rtol=0,
+    )
+    # dose weights from the finer frames' exposure
+    corrected = _read(tmp_path / "fine_movie.mrc")
+    assert corrected.shape[0] == n_out
+    expected = generate_dose_weighted_image(
+        corrected, 1.1, 0.0, grouping * EER_DOSE, 300.0
+    )
+    resum = _read(tmp_path / "fine_dw_sum.mrc")
+    assert torch.allclose(resum, expected, atol=1e-5 * expected.abs().max())
+
+
+def test_resum_refuses_a_movie_with_other_frames_than_its_field(
+    tmp_path, frame_time_field, fake_eer
+):
+    fake_eer(_eer_frames())
+    n_align = N_EER // ALIGN_GROUPING
+    field_path = tmp_path / "field.h5"
+    manager_utils.save_deformation_field(
+        frame_time_field(n_frames=n_align).field, field_path, n_align
+    )
+    manager = ResumManager(
+        computational_config=ComputationalConfig(gpu_id="cpu"),
+        # re-grouping through movie_config would evaluate the field at wrong times
+        movie_config=_eer_movie_config(fluence_per_frame=3 * EER_DOSE),
+        deformation_field_path=str(field_path),
+        output_config=OutputConfig(dw_sum_output_path=str(tmp_path / "x.mrc")),
+    )
+    with pytest.raises(ValueError, match="output_eer_grouping"):
+        manager.run()
+    assert not (tmp_path / "x.mrc").exists()
+
+
+def test_output_eer_grouping_needs_an_eer_movie(tmp_path):
+    movie_path = _write_movie(tmp_path / "movie.mrc")
+    field_path, _, _ = _align_outputs(tmp_path, movie_path, _field())
+    manager = ResumManager(
+        computational_config=ComputationalConfig(gpu_id="cpu"),
+        movie_config=_movie_config(movie_path),
+        deformation_field_path=str(field_path),
+        output_config=OutputConfig(
+            dw_sum_output_path=str(tmp_path / "x.mrc"), output_eer_grouping=2
+        ),
+    )
+    with pytest.raises(ValueError, match="EER"):
+        manager.run()
+
+
+def test_output_eer_grouping_of_the_alignment_changes_nothing(tmp_path, fake_eer):
+    fake = fake_eer(_eer_frames())
+    field = DeformationField(torch.randn(2, N_EER // ALIGN_GROUPING, 2, 2))
+    field_path = tmp_path / "field.h5"
+    manager_utils.save_deformation_field(field, field_path, N_EER // ALIGN_GROUPING)
+    sums = []
+    for grouping in (None, ALIGN_GROUPING):
+        path = tmp_path / f"sum_{grouping}.mrc"
+        ResumManager(
+            computational_config=ComputationalConfig(gpu_id="cpu"),
+            movie_config=_eer_movie_config(),
+            deformation_field_path=str(field_path),
+            output_config=OutputConfig(
+                dw_sum_output_path=str(path), output_eer_grouping=grouping
+            ),
+        ).run()
+        sums.append(_read(path))
+    assert torch.equal(*sums)
+    assert fake.render_calls == [ALIGN_GROUPING * EER_DOSE] * 2
