@@ -13,6 +13,7 @@ import mrcfile
 import numpy as np
 import pytest
 import torch
+from torch_motion_correction import DeformationField
 
 from ripple.config import (
     AlignFramesConfig,
@@ -283,6 +284,12 @@ class TestSetupEstimationKwargs:
 # ---------------------------------------------------------------------------
 
 
+# Stand-ins for the backend's results: still fields (no frame jumps), so the frame
+# jump guard passes them through unchanged.
+GLOBAL_FIELD = DeformationField(data=torch.zeros(2, N_FRAMES, 1, 1))
+FINAL_FIELD = DeformationField(data=torch.zeros(2, N_FRAMES, 2, 2))
+
+
 class TestEstimateMotion:
     """Tests for AlignFramesManager.estimate_motion, with the backend mocked out."""
 
@@ -294,12 +301,12 @@ class TestEstimateMotion:
         monkeypatch.setattr(
             afm_module,
             "estimate_global_motion",
-            lambda **kw: global_calls.append(kw) or "GLOBAL_FIELD",
+            lambda **kw: global_calls.append(kw) or GLOBAL_FIELD,
         )
         monkeypatch.setattr(
             afm_module,
             "estimate_local_motion",
-            lambda **kw: local_calls.append(kw) or ("FINAL_FIELD", "TRAJECTORY"),
+            lambda **kw: local_calls.append(kw) or (FINAL_FIELD, "TRAJECTORY"),
         )
         movie = torch.randn(N_FRAMES, HEIGHT, WIDTH)
 
@@ -307,8 +314,8 @@ class TestEstimateMotion:
 
         assert len(global_calls) == 1
         assert len(local_calls) == 1
-        assert local_calls[0]["initial_deformation_field"] == "GLOBAL_FIELD"
-        assert result == ("FINAL_FIELD", "TRAJECTORY")
+        assert local_calls[0]["initial_deformation_field"] is GLOBAL_FIELD
+        assert result == (FINAL_FIELD, "TRAJECTORY")
 
     def test_skips_xc_prepass_when_disabled(
         self, computational_config, movie_config, output_config, monkeypatch
@@ -325,12 +332,12 @@ class TestEstimateMotion:
         monkeypatch.setattr(
             afm_module,
             "estimate_global_motion",
-            lambda **kw: global_calls.append(kw) or "GLOBAL_FIELD",
+            lambda **kw: global_calls.append(kw) or GLOBAL_FIELD,
         )
         monkeypatch.setattr(
             afm_module,
             "estimate_local_motion",
-            lambda **kw: local_calls.append(kw) or ("FINAL_FIELD", "TRAJECTORY"),
+            lambda **kw: local_calls.append(kw) or (FINAL_FIELD, "TRAJECTORY"),
         )
         movie = torch.randn(N_FRAMES, HEIGHT, WIDTH)
 
@@ -343,11 +350,13 @@ class TestEstimateMotion:
         self, manager, monkeypatch
     ):
         local_calls = []
-        monkeypatch.setattr(afm_module, "estimate_global_motion", lambda **kw: None)
+        monkeypatch.setattr(
+            afm_module, "estimate_global_motion", lambda **kw: GLOBAL_FIELD
+        )
         monkeypatch.setattr(
             afm_module,
             "estimate_local_motion",
-            lambda **kw: local_calls.append(kw) or ("FINAL_FIELD", "TRAJECTORY"),
+            lambda **kw: local_calls.append(kw) or (FINAL_FIELD, "TRAJECTORY"),
         )
         movie = torch.randn(N_FRAMES, HEIGHT, WIDTH)
 
@@ -356,17 +365,19 @@ class TestEstimateMotion:
         assert local_calls[0]["image"].device == manager.computational_config.gpu_device
 
     def test_returns_backend_result_unchanged(self, manager, monkeypatch):
-        monkeypatch.setattr(afm_module, "estimate_global_motion", lambda **kw: None)
+        monkeypatch.setattr(
+            afm_module, "estimate_global_motion", lambda **kw: GLOBAL_FIELD
+        )
         monkeypatch.setattr(
             afm_module,
             "estimate_local_motion",
-            lambda **kw: ("FINAL_FIELD", "TRAJECTORY"),
+            lambda **kw: (FINAL_FIELD, "TRAJECTORY"),
         )
         movie = torch.randn(N_FRAMES, HEIGHT, WIDTH)
 
         result = manager.estimate_motion(movie)
 
-        assert result == ("FINAL_FIELD", "TRAJECTORY")
+        assert result == (FINAL_FIELD, "TRAJECTORY")
 
     def test_raises_when_xc_prepass_and_explicit_initial_field_given(self, manager):
         # manager's alignment_config defaults to use_xc_prepass=True.

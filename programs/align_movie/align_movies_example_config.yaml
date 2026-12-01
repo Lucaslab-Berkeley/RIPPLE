@@ -44,6 +44,7 @@ alignment_config:
   deformation_field_resolution: [54, 4, 4]  # (required)                          Resolution of deformation field as (nt, nh, nw).
   deformation_field_path: null              # (optional)                          Path to initial deformation field file (.csv or .hdf5). If null, deformation field initialized to zero.
   use_xc_prepass: true                      # (optional, default true)            Whether to run a fast cross-correlation pre-pass to estimate global per-frame shifts before gradient optimization. The XC shifts seed the initial deformation field. NOTE: Not compatible with 'deformation_field_path' initialization.
+  max_frame_jump: 50.0                      # (optional, default 50.0)            Largest shift (Angstroms) a frame may make away from its neighbours' trajectory. Pre-pass frames further off (a spurious far-off correlation peak) are held on the trajectory, re-searched near it with detail finer than 30 A, and left out of the local fit if that places them. null turns the guard off.
   
   max_iterations: 100                       # (required, default 100)             Maximum number of iterations for optimization
   patch_shape: [1024, 1024]                 # (default [1024, 1024])              Shape of extracted movie patches in pixels (width, height)
