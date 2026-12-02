@@ -1,14 +1,20 @@
 """Render a movie to MRC file with gain and dark correction applied.
 
-This script performs only the movie preparation step of the alignment pipeline
-(cropping to the mask, dark and gain correction, hot pixel removal, masking or noise
-fill, and mean-zero normalization), on the configured device, and writes the result to
-an MRC file with the movie's pixel size. This is equivalent to what would be saved with
-rendered_movie_output_path in the full alignment pipeline.
+The script runs only the movie preparation step of the alignment pipeline:
 
-It reads the same YAML file as `run_align_movies.py`. Only
-`output_config.rendered_movie_output_path` is checked and written; the other output
-paths are ignored.
+1. Read the same YAML file as `run_align_movies.py`, keeping only
+   `output_config.rendered_movie_output_path` (the other output paths are ignored).
+2. Check that the output path can be written.
+3. Load the movie, gain and dark references, and mask.
+4. Crop the movie to the mask.
+5. Subtract the dark reference, then apply the gain.
+6. Remove hot pixels.
+7. Mask the movie, or fill outside the mask with noise.
+8. Subtract each frame's mean.
+9. Write the result to an MRC file with the movie's pixel size.
+
+Steps 4-8 run on the configured device. The output is the same as the full alignment
+pipeline saves to `rendered_movie_output_path`.
 """
 
 import argparse

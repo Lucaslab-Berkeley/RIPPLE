@@ -15,9 +15,7 @@ import yaml
 from tifffile import TiffFile
 from torch_motion_correction.optimization_state import OptimizationTracker
 
-# Number of output frames `eerfile.render` decodes at a time. Rendering all frames at
-# once needs ~32 GB of RAM for a 4K movie with ~1800 EER frames; 9 frames at a time
-# keeps the peak near 7.5 GB for about 1 s (~15%) more wall time.
+# Number of output frames `eerfile.render` decodes at a time, to limit peak memory
 DEFAULT_EER_RENDER_CHUNK_SIZE = 9
 
 # File extensions (lower case) `load_array_from_path` reads, by loader
@@ -28,9 +26,8 @@ DM4_EXTENSIONS = (".dm4",)
 # File extensions (lower case) accepted as movies, including EER
 MOVIE_EXTENSIONS = (".eer", ".mrc", ".mrcs", ".tif", ".tiff")
 
-# Frames read at a time when only the sum of a movie's frames is needed. For TIFF
-# this keeps tifffile's parallel decoding; for EER it is the number of EER frames
-# (about 16 MB each at 4K once decoded).
+# Frames (EER frames for EER) read at a time when only the sum of a movie's frames is
+# needed, to limit peak memory
 DEFAULT_FRAME_SUM_CHUNK_SIZE = 8
 DEFAULT_EER_FRAME_SUM_CHUNK_SIZE = 128
 
@@ -77,10 +74,6 @@ def sum_movie_frames(
 ) -> torch.Tensor:
     """Sum a movie's frames, reading a few frames at a time.
 
-    Gives the sum over frames of the movie as :class:`~ripple.config.MovieConfig`
-    loads it (same orientation, so TIFF rows are flipped) without holding the whole
-    movie in memory: peak memory is about one chunk of frames plus the sum.
-
     Parameters
     ----------
     movie_path : str | os.PathLike | Path
@@ -99,12 +92,12 @@ def sum_movie_frames(
     torch.Tensor
         float32 ``(height, width)`` sum, on the CPU.
     """
-    path_lower = str(movie_path).lower()
-    if path_lower.endswith(".eer"):
+    suffix = Path(movie_path).suffix.lower()
+    if suffix == ".eer":
         frame_sum = _sum_eer_frames(movie_path, fluence_per_frame, total_fluence)
-    elif path_lower.endswith(MRC_EXTENSIONS):
+    elif suffix in MRC_EXTENSIONS:
         frame_sum = _sum_mrc_frames(movie_path, chunk_size)
-    elif path_lower.endswith((".tif", ".tiff")):
+    elif suffix in (".tif", ".tiff"):
         frame_sum = _sum_tiff_frames(movie_path, chunk_size)
     else:
         movie = load_array_from_path(movie_path, expected_ndim=3)
@@ -327,13 +320,13 @@ def load_array_from_path(
         If the file extension is not supported or the shape does not match.
     """
     path_str = str(file_path)
-    path_lower = path_str.lower()
+    suffix = Path(file_path).suffix.lower()
 
-    if path_lower.endswith(MRC_EXTENSIONS):
+    if suffix in MRC_EXTENSIONS:
         array = _load_mrc_array(path_str)
-    elif path_lower.endswith(TIFF_EXTENSIONS):
+    elif suffix in TIFF_EXTENSIONS:
         array = _load_tiff_array(path_str)
-    elif path_lower.endswith(DM4_EXTENSIONS):
+    elif suffix in DM4_EXTENSIONS:
         array = _load_dm4_array(path_str)
     else:
         raise ValueError(f"Unsupported file extension: {file_path}")

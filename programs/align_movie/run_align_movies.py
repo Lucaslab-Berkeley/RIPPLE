@@ -25,7 +25,7 @@ def get_movie_paths(directory: str) -> list[str]:
     return sorted(
         os.path.join(directory, file)
         for file in os.listdir(directory)
-        if file.lower().endswith(MOVIE_EXTENSIONS)
+        if Path(file).suffix.lower() in MOVIE_EXTENSIONS
     )
 
 

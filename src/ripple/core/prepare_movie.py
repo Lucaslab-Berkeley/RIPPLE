@@ -135,20 +135,17 @@ def transform_reference_map(
 ) -> torch.Tensor:
     """Rotate and then flip a gain or dark reference to align it with the movie grid.
 
-    The same transform as MotionCor2's ``-RotGain``/``-FlipGain`` and RELION's
-    ``--gain_rot``/``--gain_flip``: rotate first, then flip. Row 0 is y = 0, so a
-    counter-clockwise rotation with y up (as displayed in IMOD) is ``rot90`` with
-    negative ``k``; ``gain_rot=1`` takes the input pixel at row ``h - 1 - x'``,
-    column ``y'`` to row ``y'``, column ``x'``.
-
     Parameters
     ----------
     reference_map : torch.Tensor
         2-D reference map with shape ``(height, width)`` (gain or dark).
     gain_flip : int
-        Flip to apply after the rotation: 0 = none, 1 = flipY, 2 = flipX.
+        Flip to apply after the rotation: 0 = none, 1 = flipY, 2 = flipX. The same
+        as MotionCor2's ``-FlipGain`` and RELION's ``--gain_flip``.
     gain_rot : int
-        Rotation to apply: 0 = none, 1 = 90°, 2 = 180°, 3 = 270° (CCW).
+        Rotation to apply first: 0 = none, 1 = 90°, 2 = 180°, 3 = 270°,
+        counter-clockwise as displayed in IMOD (y up). The same as MotionCor2's
+        ``-RotGain`` and RELION's ``--gain_rot``.
 
     Returns
     -------

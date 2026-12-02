@@ -228,9 +228,6 @@ def generate_dose_weighted_image(
 ) -> torch.Tensor:
     """Dose weight the movie and sum into a single 2D image.
 
-    The dose-weighted spectra are accumulated over chunks and inverse transformed
-    once (see :func:`generate_summed_images`).
-
     Parameters
     ----------
     movie: torch.Tensor

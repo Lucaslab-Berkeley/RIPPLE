@@ -1,5 +1,7 @@
 """Serialization and validation of movie parameters for 2DTM."""
 
+from pathlib import Path
+
 import torch
 from pydantic import PositiveInt, field_validator
 from teamtomo_basemodel import BaseModelTeamTomo
@@ -199,14 +201,10 @@ class MovieConfig(BaseModelTeamTomo):
 
     @property
     def movie(self) -> torch.Tensor:
-        """Get the raw movie tensor, in the file's dtype (e.g. uint16 for EER).
-
-        The movie is not converted to float32 here; :meth:`prepare` converts it a
-        chunk of frames at a time.
-        """
+        """Get the raw movie tensor, in the file's dtype (e.g. uint16 for EER)."""
         if not self.movie_path:
             raise ValueError("Movie path is not set.")
-        if self.movie_path.lower().endswith(".eer"):
+        if Path(self.movie_path).suffix.lower() == ".eer":
             return render_eer_to_tensor(
                 self.movie_path,
                 self.fluence_per_frame,
@@ -263,9 +261,9 @@ class MovieConfig(BaseModelTeamTomo):
         if (
             gain is not None
             and self.gain_path is not None
-            and self.gain_path.lower().endswith(".gain")
+            and Path(self.gain_path).suffix.lower() == ".gain"
             and self.movie_path is not None
-            and self.movie_path.lower().endswith(".eer")
+            and Path(self.movie_path).suffix.lower() == ".eer"
         ):
             gain = gain.flip(0)
         return gain

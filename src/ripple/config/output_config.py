@@ -38,6 +38,30 @@ def check_file_path_and_permissions(path: str | None, allow_overwrite: bool) -> 
 class OutputConfig(BaseModelTeamTomo):
     """Configuration for output files for RIPPLE.
 
+    Each output is written only if its path is set.
+
+    Attributes
+    ----------
+    allow_file_overwrite : bool
+        Whether existing output files may be overwritten. If False, a run stops
+        before any work if one of its outputs already exists. Default True.
+    dw_sum_output_path : str | None
+        MRC file for the dose-weighted sum of the motion-corrected movie.
+    deformation_field_output_path : str | None
+        File for the estimated deformation field: HDF5 for a ``.h5`` or ``.hdf5``
+        path, otherwise CSV.
+    motion_corrected_movie_output_path : str | None
+        MRC file for the motion-corrected movie.
+    rendered_movie_output_path : str | None
+        MRC file for the prepared movie before motion correction (cropped, dark and
+        gain corrected, masked and mean-zero).
+    non_dw_sum_output_path : str | None
+        MRC file for the sum of the motion-corrected movie without dose weighting.
+    loss_trajectories_output_path : str | None
+        CSV file for the optimizer's loss trajectory.
+
+    Notes
+    -----
     Paths are checked once at construction. Paths assigned afterwards (e.g. the
     per-movie paths set by the directory scripts) are not; call
     :meth:`check_output_paths` before starting work that writes them. The managers do
