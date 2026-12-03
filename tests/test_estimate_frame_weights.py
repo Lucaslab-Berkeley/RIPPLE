@@ -28,8 +28,6 @@ from torch_fourier_filter.frame_weights import (
 from ripple.core import frame_weights as fw
 from ripple.core.particle_pieces import (
     compute_movie_pieces,
-    hypothesis_statistics,
-    mean_projection,
     particle_template_filter,
     real_projections,
     rfft_grid_bins,
@@ -203,10 +201,11 @@ def test_estimator_recovers_frame_bfactors(synthetic):
     assert np.allclose(table.bfactor.numpy(), bf)
     assert table.provenance["particles"] == diag["n_particles"]
     envelope = TemplateEnvelope.from_json(out / "template_envelope.json")
-    assert envelope.correction is not None
-    assert len(envelope.correction.log_values) == 5
+    assert envelope.correction is None  # PICASSO fits a correction on top
     info = diag["envelope"]
-    assert info["mean_z_matched_corrected"] >= info["mean_z_matched"] - 1e-9
+    assert np.isfinite(info["mean_z_matched"]) and np.isfinite(
+        info["mean_z_template_as_is"]
+    )
     with open(out / "frame_weights_diagnostics.json", encoding="utf-8") as f:
         assert json.load(f)["frames"] == N_FRAMES
 
@@ -219,23 +218,27 @@ def _leopard_kwargs(synthetic):
 
 
 def test_mean_projection_matches_sampled_orientations(synthetic):
-    """The shell-average mean projection is the mean over uniform orientations."""
+    """Leopard-EM's ring-averaged mean projection is the mean over orientations.
+
+    Through RIPPLE's projections (its particle filter and Leopard-EM's slices).
+    """
     import roma
+    from leopard_em.analysis.analytic_null import random_slice_rings
 
     lkw = _leopard_kwargs(synthetic)
     filt, _ = particle_template_filter(lkw, 0, "cpu")
-    stats = hypothesis_statistics(lkw, filt, BOX, WINDOW, "box")
-    mproj, energy = mean_projection(stats, filt)
+    rings = random_slice_rings(lkw["template_dft"], 256, energy_filter=filt)
+    unit = rings.moments(filt)  # projections normalised to energy 1
+    mproj = unit.mean_projection[0]
     rots = roma.random_rotmat(4000, generator=torch.Generator().manual_seed(5))
     proj = torch.cat(
         [real_projections(lkw, rots[i : i + 500], filt) for i in range(0, 4000, 500)]
     )
-    sampled = proj.mean(0)
+    sampled_energy = float((proj.double() ** 2).sum((1, 2)).mean())
+    sampled = proj.mean(0) / sampled_energy**0.5  # on the unit-energy scale
     r = np.corrcoef(mproj.flatten().numpy(), sampled.flatten().numpy())[0, 1]
     assert r > 0.98, r
     assert abs(float((mproj * sampled).sum() / (mproj * mproj).sum()) - 1) < 0.05
-    sampled_energy = float((proj.double() ** 2).sum((1, 2)).mean())
-    assert abs(energy / sampled_energy - 1) < 0.05, (energy, sampled_energy)
 
 
 def test_envelope_window_keeps_flat_noise_variance(synthetic):

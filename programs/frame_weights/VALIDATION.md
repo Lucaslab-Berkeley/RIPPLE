@@ -68,19 +68,23 @@ in brackets.
 
 - **Matched envelope.** Relative to the search template it equals the study's to
   0.1 % over 50–2.9 Å.
-- **The 5-knot correction.** It has the study's shape: a dip near 20 Å (0.91), a peak
-  at 4–5 Å (1.81 relative to 40 Å), and a fall towards 3 Å. It agrees within 8 %.
-  - The study fitted the curve to Leopard-EM's normalised z, on a sum at G&G's
-    per-bin power.
-  - Here it is fitted to the analytic z on the table-weighted sum, with that sum's
-    own whitening.
+- **No smooth correction here.** A correction on top of the matched envelope is a
+  property of the projection, not of the micrograph, so PICASSO fits it (with the
+  same analytic null, from Leopard-EM, and scoring each template at its own best
+  nearby pose). The estimator first shipped with a 5-knot correction fitted at
+  fixed poses; a fit at fixed poses favours blurred templates, because sharper
+  templates gain more from a search's maximum over nearby poses.
 - **In-sample mean z of the particles on the table-weighted sum:**
 
   | Template | mean z |
   |---|---|
   | as is | 11.04 |
   | matched | 11.34 (+2.7 %) |
-  | matched + correction | 11.41 (+3.3 %) |
+
+  These are from the estimator's first null, which took each particle's own
+  projection power. The search's null variance now uses the projections' power
+  averaged over orientations (Leopard-EM's analytic null moments), as a search's
+  per-pixel variance does.
 
 ## Synthetic data
 

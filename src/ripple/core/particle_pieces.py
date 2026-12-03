@@ -12,31 +12,25 @@ particles are checked.
 
 The null is what a search normalises z by: the mean and variance, at the particle's
 pixel, of the correlation over all the search's hypotheses (orientations). Both are
-analytic.
+analytic, from Leopard-EM's shared null moments
+(``leopard_em.analysis.analytic_null.moments``):
 
 * Mean: linear in the template, so it is the correlation with the mean projection
-  over orientations. For uniform orientations the mean central slice depends only on
-  |k|, so the mean of sampled slices (interpolated as the search's are) is averaged
-  over rings, which removes nearly all of its sampling noise.
-  The search normalises every projection to unit variance; the mean is put on the
-  particle projection's scale by ||p|| / sqrt(<||p_o||^2>) (``null_mean``).
+  over orientations, built from the ring profiles of the template's central slices
+  (:func:`~leopard_em.analysis.analytic_null.random_slice_rings`) through the
+  particle's own filter, on the particle projection's scale (``null_mean``).
 * Variance: for a template whose phases are random relative to the image, the
   covariance between frames f and g of the bin-b correlation is
-
-      Cov_b(f, g) = S_b(f, g) (Q_b - M_b) / (n_b N^4)
-
-  with ``S_b(f, g) = sum_{k in b} Re F_f(k) conj F_g(k)`` the frames' cross-spectrum
-  around the particle, ``Q_b`` the template projection's power in the bin, ``M_b``
-  the mean projection's (its part is in the mean, not the variance), ``n_b`` the
-  number of Fourier samples in the bin and N the box size (rfft grid, Hermitian
-  weights). The search's per-pixel variance weights the image by where the
-  projections have energy, so for the search's z (``noise_cov_z``) S is taken on the
-  box windowed by the square root of the projections' mean energy profile
-  (``noise_window="envelope"``, normalised so a flat image gives the whole box's
-  spectrum). That window takes in the particle's own power, as the search's variance
-  does; the per-frame damage fit keeps ``noise_cov``: the whole box weighted evenly,
-  with the full ``Q_b``.
-
+      Cov_b(f, g) = S_b(f, g) q_b
+  with ``S_b(f, g)`` the frames' cross-power per pixel in bin b around the particle
+  (:func:`~leopard_em.analysis.analytic_null.local_bin_cross_power`) and ``q_b`` a
+  projection power per Fourier sample. The per-frame damage fit (``noise_cov``)
+  correlates noise with the particle's own projection, so it takes that projection's
+  power and the whole box evenly. The search's z (``noise_cov_z``) normalises by the
+  variance over all orientations: ``q_b`` is the orientation-averaged power less the
+  mean projection's (its part is in the mean), and S is taken on the box windowed by
+  the square root of the projections' mean energy profile
+  (``noise_window="envelope"``), as a search's per-pixel variance weights the image.
 This replaces the 1,024 random orientations per particle of the study the estimator
 comes from; ``n_random`` computes those as well, to check the analytic null.
 """
@@ -184,17 +178,14 @@ def _slice_to_projection(
     """A central slice (rfft layout) to Leopard-EM's real-space projection.
 
     DC removed, contrast inverted, times the template-side filter; in real space,
-    centred, with the mean of its edge pixels subtracted.
+    centred, with the mean of its edge pixels subtracted
+    (:func:`~leopard_em.analysis.analytic_null.filtered_projections`).
     """
-    fs = fs.clone()
-    fs[..., 0, 0] = 0
-    proj = torch.fft.ifftshift(
-        torch.fft.irfftn(-fs * template_filter, dim=(-2, -1)), dim=(-2, -1)
-    )
-    top, bottom = proj[..., 0, :], proj[..., -1, :]
-    left, right = proj[..., 1:-1, 0], proj[..., 1:-1, -1]
-    edge_mean = torch.cat([top, bottom, left, right], -1).mean(-1)
-    return proj - edge_mean[..., None, None]
+    with keep_grad_mode():
+        # pylint: disable=import-outside-toplevel
+        from leopard_em.analysis.analytic_null import filtered_projections
+
+    return filtered_projections(fs, template_filter)
 
 
 def central_slices(
@@ -204,23 +195,19 @@ def central_slices(
 
     Returns ``(r, t, t // 2 + 1)`` complex, in the plain rfft layout.
     """
-    # pylint: disable=import-outside-toplevel
-    from torch_fourier_slice import extract_central_slices_rfft_3d, transform_slice_2d
+    with keep_grad_mode():
+        # pylint: disable=import-outside-toplevel
+        from leopard_em.analysis.analytic_null import (
+            central_slices as leopard_central_slices,
+        )
 
     dev = torch.device(device)
-    template_dft = kwargs["template_dft"].to(dev)
     mag = kwargs.get("mag_matrix")
-    fs = extract_central_slices_rfft_3d(
-        volume_rfft=template_dft, rotation_matrices=rotations
+    return leopard_central_slices(
+        kwargs["template_dft"].to(dev),
+        rotations,
+        mag.to(dev) if isinstance(mag, torch.Tensor) else None,
     )
-    if isinstance(mag, torch.Tensor):
-        fs = transform_slice_2d(
-            projection_image_dfts=fs,
-            rfft_shape=(template_dft.shape[1], template_dft.shape[2]),
-            stack_shape=(rotations.shape[0],),
-            transform_matrix=mag.to(dev),
-        )
-    return torch.fft.ifftshift(fs, dim=(-2,))
 
 
 def real_projections(
@@ -271,184 +258,6 @@ def template_projections(
     return _box_dft(real_projections(kwargs, rotations, template_filter), box)
 
 
-@dataclass
-class HypothesisStatistics:
-    """What a search's per-pixel mean and variance need from the template.
-
-    Attributes
-    ----------
-    ring_k : torch.Tensor
-        ``(s,)`` radii, cycles / px, of half-sample rings of the slices.
-    ring_mean : torch.Tensor
-        ``(s,)`` the mean central slice (real part) on each ring: the slice averaged
-        over uniform orientations depends only on |k|.
-    ring_power : torch.Tensor
-        ``(s,)`` the slices' mean power on each ring.
-    energy_correction : float
-        The projections' mean energy over its Fourier estimate (the edge-mean
-        removal adds energy the slice power does not see), for the representative
-        filter.
-    window : torch.Tensor | None
-        ``(box, box)`` sqrt of the projections' mean energy profile, placed where
-        the template sits at the particle's position, with mean square 1; None for
-        an even window.
-    """
-
-    ring_k: torch.Tensor
-    ring_mean: torch.Tensor
-    ring_power: torch.Tensor
-    energy_correction: float
-    window: torch.Tensor | None
-
-
-def _rotational_average(img: torch.Tensor) -> torch.Tensor:
-    """Average of a ``(t, t)`` image over rotations about its centre (t // 2)."""
-    t = img.shape[-1]
-    yy, xx = torch.meshgrid(
-        torch.arange(t, device=img.device),
-        torch.arange(t, device=img.device),
-        indexing="ij",
-    )
-    ring = torch.round(
-        2 * torch.sqrt((yy - t // 2).double() ** 2 + (xx - t // 2).double() ** 2)
-    ).long()
-    n = int(ring.max()) + 1
-    total = torch.zeros(n, device=img.device, dtype=torch.float64)
-    total.index_add_(0, ring.flatten(), img.flatten().double())
-    count = torch.bincount(ring.flatten(), minlength=n).double().clamp(min=1)
-    return (total / count)[ring].to(img.dtype)
-
-
-def _slice_rings(t: int, device: torch.device) -> tuple[torch.Tensor, int]:
-    """Half-sample ring index of every sample of a ``(t, t // 2 + 1)`` rfft grid."""
-    kk = torch.sqrt(
-        torch.fft.fftfreq(t, device=device)[:, None] ** 2
-        + torch.fft.rfftfreq(t, device=device)[None, :] ** 2
-    )
-    ring = torch.round(kk * t * 2).long()
-    return ring, int(ring.max()) + 1
-
-
-# pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
-def hypothesis_statistics(
-    kwargs: dict[str, Any],
-    template_filter: torch.Tensor,
-    box: int,
-    window: int,
-    noise_window: str = "envelope",
-    n_orientations: int = 256,
-    seed: int = 0,
-    batch: int = 16,
-) -> HypothesisStatistics:
-    """The template's mean slice and slice power per ring, and the noise window.
-
-    Parameters
-    ----------
-    kwargs : dict
-        Leopard-EM's backend kwargs (``template_dft``, ``mag_matrix``).
-    template_filter : torch.Tensor
-        ``(t, t // 2 + 1)`` a representative template-side filter, for the energy
-        profile (the movie's first particle's).
-    box : int
-        The particles' box size.
-    window : int
-        Margin of the box around the template (the position window).
-    noise_window : str
-        ``"envelope"`` or ``"box"``.
-    n_orientations : int
-        Random orientations sampled.
-    seed : int
-        Their seed.
-    batch : int
-        Orientations at a time.
-
-    Returns
-    -------
-    HypothesisStatistics
-    """
-    # pylint: disable=import-outside-toplevel
-    import roma
-
-    if noise_window not in ("envelope", "box"):
-        raise ValueError(
-            f"noise_window must be 'envelope' or 'box'; got {noise_window}"
-        )
-    dev = template_filter.device
-    t = template_filter.shape[-2]
-    ring, n_rings = _slice_rings(t, dev)
-    ring_f = ring.flatten()
-    count = torch.bincount(ring_f, minlength=n_rings).double().clamp(min=1)
-    mean = torch.zeros(n_rings, device=dev, dtype=torch.float64)
-    power = torch.zeros(n_rings, device=dev, dtype=torch.float64)
-    energy = torch.zeros(t, t, device=dev, dtype=torch.float64)
-    gen = torch.Generator(device="cpu").manual_seed(seed + 7919)
-    rots = roma.random_rotmat(n_orientations, generator=gen)
-    for r0 in range(0, n_orientations, batch):
-        fs = central_slices(kwargs, rots[r0 : r0 + batch].to(dev).float(), dev)
-        mean.index_add_(0, ring_f, fs.real.sum(0).flatten().double())
-        power.index_add_(0, ring_f, (fs.abs() ** 2).sum(0).flatten().double())
-        proj = _slice_to_projection(fs, template_filter)
-        energy += (proj.double() ** 2).sum(0)
-    mean /= count * n_orientations
-    power /= count * n_orientations
-    herm = torch.full(ring.shape, 2.0, device=dev, dtype=torch.float64)
-    herm[:, 0] = 1.0
-    if t % 2 == 0:
-        herm[:, -1] = 1.0
-    herm[0, 0] = 0.0
-    fourier_energy = (
-        float((herm * template_filter.double().abs() ** 2 * power[ring]).sum()) / t**2
-    )
-    sampled_energy = float(energy.sum()) / n_orientations
-    win = None
-    if noise_window == "envelope":
-        energy = _rotational_average(energy)
-        full = torch.zeros(box, box, device=dev, dtype=torch.float64)
-        full[window : window + t, window : window + t] = energy
-        win = torch.sqrt(full / full.mean()).float()
-    ring_k = torch.arange(n_rings, device=dev, dtype=torch.float64) / (2 * t)
-    return HypothesisStatistics(
-        ring_k=ring_k.float(),
-        ring_mean=mean.float(),
-        ring_power=power.float(),
-        energy_correction=sampled_energy / max(fourier_energy, 1e-300),
-        window=win,
-    )
-
-
-def mean_projection(
-    stats: HypothesisStatistics, template_filter: torch.Tensor
-) -> tuple[torch.Tensor, float]:
-    """The mean projection over orientations and the projections' mean energy.
-
-    Parameters
-    ----------
-    stats : HypothesisStatistics
-        The template's ring profiles (from slices of the same size).
-    template_filter : torch.Tensor
-        ``(t, t // 2 + 1)`` the particle's template-side filter.
-
-    Returns
-    -------
-    tuple[torch.Tensor, float]
-        ``(t, t)`` the mean real-space projection (as :func:`real_projections`
-        makes them), and ``<||p_o||^2>``, the projections' mean energy.
-    """
-    dev = template_filter.device
-    t = template_filter.shape[-2]
-    ring, _ = _slice_rings(t, dev)
-    mean_slice = stats.ring_mean.to(dev)[ring].to(torch.complex64)
-    proj = _slice_to_projection(mean_slice, template_filter)
-    herm = torch.full(ring.shape, 2.0, device=dev)
-    herm[:, 0] = 1.0
-    if t % 2 == 0:
-        herm[:, -1] = 1.0
-    herm[0, 0] = 0.0
-    slice_power = stats.ring_power.to(dev)[ring]
-    energy = float((herm * template_filter.abs() ** 2 * slice_power).sum())
-    return proj, energy / t**2 * stats.energy_correction
-
-
 def particle_template_filter(
     kwargs: dict[str, Any], index: int, device: torch.device | str
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -495,66 +304,6 @@ def particle_template_filter(
         EULER_ANGLE_FMT, kwargs["euler_angles"][index].to(dev)[None], degrees=True
     ).float()
     return filt, rot
-
-
-def _search_null(
-    imgs_sorted: torch.Tensor,
-    noise_sorted: torch.Tensor,
-    power: torch.Tensor,
-    mean_proj: tuple[torch.Tensor, float] | None,
-    grid: tuple[int, torch.Tensor, torch.Tensor, torch.Tensor],
-    segments: list[tuple[int, int, int]],
-    e_centre: torch.Tensor,
-) -> tuple[torch.Tensor | None, torch.Tensor]:
-    """The search's null at one particle: its mean per frame and bin, and covariance.
-
-    Parameters
-    ----------
-    imgs_sorted, noise_sorted : torch.Tensor
-        ``(n_frames, F)`` the box's frame DFTs, plain and windowed, in bin order.
-    power : torch.Tensor
-        ``(F,)`` the particle projection's power (Hermitian-weighted), in bin order.
-    mean_proj : tuple[torch.Tensor, float] | None
-        :func:`mean_projection` for the particle's filter, or None for no mean.
-    grid : tuple
-        ``(box, order, weight_sorted, samples_per_bin)``.
-    segments : list
-        The bins' ``(bin, start, stop)`` in the sorted order.
-    e_centre : torch.Tensor
-        ``(F,)`` the phases of the particle's own position.
-
-    Returns
-    -------
-    tuple[torch.Tensor | None, torch.Tensor]
-        ``(n_frames, n_bins)`` mean (or None) and ``(n_bins, n_frames, n_frames)``
-        covariance.
-    """
-    box, order, wt_sorted, n_per_bin = grid
-    nf, n_bins = noise_sorted.shape[0], n_per_bin.shape[0]
-    dev = noise_sorted.device
-    q = torch.zeros(n_bins, device=dev, dtype=torch.float64)
-    qm = torch.zeros_like(q)
-    cov = torch.zeros(n_bins, nf, nf, device=dev, dtype=torch.float64)
-    mean = mx_sorted = mpower = None
-    if mean_proj is not None:
-        mproj, mean_energy = mean_proj
-        # the search's projections have unit energy each; on this particle's
-        # projection's scale the mean projection is mproj * ||p|| / <||p_o||^2>^.5
-        p_energy = float(power.double().sum()) / box**2
-        scale = math.sqrt(p_energy / max(mean_energy, 1e-300))
-        mp_sorted = (_box_dft(mproj, box) * scale).reshape(-1)[order]
-        mx_sorted = imgs_sorted * mp_sorted.conj()[None]
-        mpower = (mp_sorted.abs() ** 2) * wt_sorted
-        mean = torch.zeros(nf, n_bins, device=dev)
-    for b, lo, hi in segments:
-        q[b] = power[lo:hi].double().sum()
-        fz = noise_sorted[:, lo:hi] * torch.sqrt(wt_sorted[lo:hi])[None]
-        cov[b] = (fz @ fz.conj().T).real.double()
-        if mean is not None and mx_sorted is not None and mpower is not None:
-            qm[b] = mpower[lo:hi].double().sum()
-            mean[:, b] = (mx_sorted[:, lo:hi] @ e_centre[lo:hi]).real
-    cov *= ((q - qm).clamp(min=0.0) / (n_per_bin * box**4))[:, None, None]
-    return mean, cov
 
 
 @dataclass
@@ -671,6 +420,12 @@ def compute_movie_pieces(
     import roma
 
     with keep_grad_mode():
+        from leopard_em.analysis.analytic_null import (
+            RadialBins,
+            bin_correlations,
+            local_bin_cross_power,
+            random_slice_rings,
+        )
         from leopard_em.backend.cross_correlation import (
             do_batched_orientation_cross_correlate,
         )
@@ -735,23 +490,30 @@ def compute_movie_pieces(
     )
     checks: dict[str, list[float]] = {"sum_box_vs_leopard_corr": [], "cc_rel_err": []}
     segments = sorted_box.segments()
-    stats = None
-    if m and (null_mean or noise_window != "box"):
+    bins = RadialBins(np.asarray(edges, float))
+    rings = noise_window_box = None
+    if m and covz_out is not None:
+        if noise_window not in ("envelope", "box"):
+            raise ValueError(
+                f"noise_window must be 'envelope' or 'box'; got {noise_window}"
+            )
         filt0, _ = particle_template_filter(kwargs, int(rows[0]), dev)
-        stats = hypothesis_statistics(
-            kwargs, filt0, box, window, noise_window, n_envelope, seed
+        rings = random_slice_rings(
+            template_dft, n_envelope, mag, energy_filter=filt0, seed=seed + 7919
         )
+        if noise_window == "envelope":
+            noise_window_box = rings.moments(filt0, bins).window((box, box)).float()
 
     for j, i in enumerate(rows):
         y0, x0 = int(positions[i, 0]) - window, int(positions[i, 1]) - window
         boxes = frames[:, y0 : y0 + box, x0 : x0 + box].to(dev, torch.float32)
         imgs = torch.fft.rfftn(boxes, dim=(-2, -1))  # (nf, box, box//2+1)
         imgs_sorted = imgs.reshape(nf, -1)[:, order]
-        if stats is not None and stats.window is not None:
-            noise_sorted = torch.fft.rfftn(boxes * stats.window, dim=(-2, -1))
-            noise_sorted = noise_sorted.reshape(nf, -1)[:, order]
-        else:
-            noise_sorted = imgs_sorted
+        noisy = (
+            imgs
+            if noise_window_box is None
+            else torch.fft.rfftn(boxes * noise_window_box, dim=(-2, -1))
+        )
         del boxes
         filt, rot = particle_template_filter(kwargs, int(i), dev)
         pp = template_projections(kwargs, rot, filt, box)[0]
@@ -759,30 +521,36 @@ def compute_movie_pieces(
         power = (pp_sorted.abs() ** 2) * wt_sorted
         x_sorted = imgs_sorted * pp_sorted.conj()[None]  # (nf, F)
         c_dev = torch.zeros(nf, n_pos, n_bins, device=dev)
-        cov_dev = torch.zeros(n_bins, nf, nf, device=dev, dtype=torch.float64)
         q_dev = torch.zeros(n_bins, device=dev, dtype=torch.float64)
         for b, lo, hi in segments:
             q_dev[b] = power[lo:hi].double().sum()
             c_dev[:, :, b] = (x_sorted[:, lo:hi] @ e_pos[lo:hi]).real
-            fb = imgs_sorted[:, lo:hi] * torch.sqrt(wt_sorted[lo:hi])[None]
-            cov_dev[b] = (fb @ fb.conj().T).real.double()
-        cov_dev *= (q_dev / (n_per_bin_dev * box**4))[:, None, None]
+        # noise against the particle's own projection, the box weighted evenly
+        own = q_dev / n_per_bin_dev  # power per Fourier sample
+        cov_dev = local_bin_cross_power(imgs, (box, box), bins) * own[:, None, None]
         c_out[j] = c_dev.cpu()
         cov_out[j] = cov_dev.float().cpu()
         q_out[j] = q_dev.float().cpu()
-        if covz_out is not None and stats is not None:
-            mean_j, covz_j = _search_null(
-                imgs_sorted,
-                noise_sorted,
-                power,
-                mean_projection(stats, filt) if mean_out is not None else None,
-                (box, order, wt_sorted, n_per_bin_dev),
-                segments,
-                e_centre,
+        if covz_out is not None and rings is not None:
+            # the search's null: all orientations, on this projection's scale
+            moments = rings.moments(filt, bins, norm=float(q_dev.sum()) / box**2)
+            null_power = moments.power[0]
+            if mean_out is not None:
+                null_power = null_power - moments.mean_power[0]
+                mean_dft = moments.mean_projection_dft((box, box))[0]
+                mean_out[j] = (
+                    bin_correlations(imgs, mean_dft, (box, box), bins)[..., 0]
+                    .float()
+                    .cpu()
+                )
+            covz_out[j] = (
+                (
+                    local_bin_cross_power(noisy, (box, box), bins)
+                    * null_power.clamp(min=0.0)[:, None, None]
+                )
+                .float()
+                .cpu()
             )
-            covz_out[j] = covz_j.float().cpu()
-            if mean_out is not None and mean_j is not None:
-                mean_out[j] = mean_j.cpu()
         verify = j < n_verify and i < kwargs["particle_stack_dft"].shape[0]
         if verify:
             ref_box = kwargs["particle_stack_dft"][i].to(dev)
@@ -818,7 +586,7 @@ def compute_movie_pieces(
                 for b, lo, hi in segments:
                     vals[..., b] = (xr[..., lo:hi] @ e_centre[lo:hi]).real
                 null[j, r0 : r0 + rot_r.shape[0]] = vals.half().cpu()
-        del imgs, imgs_sorted, x_sorted, noise_sorted
+        del imgs, imgs_sorted, x_sorted, noisy
     return MoviePieces(
         c=c_out,
         noise_cov=cov_out,

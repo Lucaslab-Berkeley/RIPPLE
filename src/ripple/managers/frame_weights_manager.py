@@ -70,7 +70,7 @@ def gg_model_fit(
 
 
 class EstimateFrameWeightsManager(BaseModelTeamTomo):
-    """Estimate every frame's B and C, and the template envelope's correction.
+    """Estimate every frame's B and C, and the template envelope matched to them.
 
     From particles that a search found (a Leopard-EM particle stack CSV, such as
     Panther-EM's ``export`` or a Leopard-EM ``refine_template`` result) on movies
@@ -86,8 +86,11 @@ class EstimateFrameWeightsManager(BaseModelTeamTomo):
        frames, and RELION's model ``A_b exp(B_f k^2 / 4 + C_f)`` is fitted by
        weighted least squares, every frame free, with bootstrap errors
        (:mod:`ripple.core.frame_weights`);
-    4. the template envelope matched to the fitted weights is corrected by a smooth
-       5-knot curve that maximises the particles' mean z on the re-weighted sum.
+    4. the template envelope matched to the fitted weights is written, with the
+       particles' predicted mean z on the re-weighted sum for the template as it is
+       and with the matched envelope (the search's null, from Leopard-EM's analytic
+       null moments). A smooth correction on top of the template is a property of
+       the projection, not of the micrograph: PICASSO fits it.
 
     Outputs (``output.output_dir``): the frame weight table (``dose_weighting`` of
     the align and resum programs), the template envelope (for ttsim3d), a RELION-style
@@ -580,8 +583,7 @@ class EstimateFrameWeightsManager(BaseModelTeamTomo):
         pieces: list[MoviePieces],
         null_mean: torch.Tensor | None = None,
     ) -> tuple[TemplateEnvelope, dict[str, Any]]:
-        """The matched envelope and its fitted correction (see the class docstring)."""
-        est = self.estimation
+        """The matched envelope and the particles' predicted z (class docstring)."""
         del sig
         weights = normalised_table_weights(table, kb)
         # whitening of the re-weighted sum relative to the frames' (plain sum's)
@@ -599,43 +601,24 @@ class EstimateFrameWeightsManager(BaseModelTeamTomo):
         matched = fwm.matched_envelope(torch.as_tensor(kb), table).numpy()
         current = self.template_envelope.curve(kb)
         base = matched / np.where(current > 0, current, 1.0)
-        knots = fw.knot_frequencies(est.envelope_knots, *est.envelope_knot_resolutions)
         info: dict[str, Any] = {
             "frequency": kb.tolist(),
             "matched": matched.tolist(),
             "template_current": current.tolist(),
-            "knot_frequency": knots.tolist(),
+            "relative_to_template": base.tolist(),
             "mean_z_template_as_is": float(coeffs.z(np.ones_like(kb)).mean()),
             "mean_z_matched": float(coeffs.z(base).mean()),
         }
-        correction = None
-        log_values = np.zeros(len(knots))
-        if est.fit_envelope_correction:
-            log_values, fit_info = fw.fit_envelope_correction(coeffs, base, kb, knots)
-            info.update(fit_info)
-            correction = fwm.EnvelopeCorrection(
-                knot_frequency=torch.as_tensor(knots),
-                log_values=torch.as_tensor(log_values),
-            )
-        h = base * fw.spline_correction(kb, knots, log_values)
-        info["log_values"] = log_values.tolist()
-        info["relative_to_template"] = h.tolist()
-        info["mean_z_matched_corrected"] = float(coeffs.z(h).mean())
         envelope = fwm.TemplateEnvelope(
             frame_weights=table,
-            correction=correction,
+            correction=None,
             provenance={
                 "program": "RIPPLE estimate_frame_weights",
                 "template": os.path.abspath(self.template_path),
                 "template_envelope_before": self.template_envelope.model_dump(),
                 "particles": int(c.shape[0]),
                 "mean_z": {
-                    k: info[k]
-                    for k in (
-                        "mean_z_template_as_is",
-                        "mean_z_matched",
-                        "mean_z_matched_corrected",
-                    )
+                    k: info[k] for k in ("mean_z_template_as_is", "mean_z_matched")
                 },
             },
         )

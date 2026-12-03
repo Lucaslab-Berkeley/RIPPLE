@@ -2,8 +2,8 @@
 ### Per-frame B-factor estimation config     ###
 ################################################
 # Fits every frame's B-factor and scale (RELION's model w_f(k) = exp(B_f k^2/4 + C_f))
-# and a 5-knot correction to the matched template envelope, from particles found on
-# the sums of RIPPLE-aligned movies.
+# from particles found on the sums of RIPPLE-aligned movies, and writes the template
+# envelope matched to them.
 #
 #   python run_estimate_frame_weights.py estimate_frame_weights_example_config.yaml
 #
@@ -68,9 +68,6 @@ estimation:
   prior: null                      # optional shrinkage of every frame towards "default" or a table path (off by default)
   prior_sd_bfactor: null           # A^2
   prior_sd_log_scale: null
-  fit_envelope_correction: true
-  envelope_knots: 5
-  envelope_knot_resolutions: [50.0, 2.9]
 
 output:
   output_dir: ../../example/output/frame_weights

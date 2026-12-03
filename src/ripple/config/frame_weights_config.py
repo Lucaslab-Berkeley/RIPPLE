@@ -172,7 +172,7 @@ class ParticleSelection(BaseModelTeamTomo):
 
 
 class FrameWeightsEstimation(BaseModelTeamTomo):
-    """Settings of the per-frame signal, the B-factor fit and the envelope fit.
+    """Settings of the per-frame signal, the B-factor fit and the predicted z.
 
     Attributes
     ----------
@@ -189,15 +189,16 @@ class FrameWeightsEstimation(BaseModelTeamTomo):
     n_random : int
         Random orientations per particle for ``null_model: random``.
     noise_window : Literal["envelope", "box"]
-        For the template envelope fit, which maximises the particles' z as a search
-        computes it: the null variance from the image around each particle weighted
-        by the projections' mean energy profile (``envelope``, as a search's
-        per-pixel variance, the particle's own power included) or by the whole box
-        evenly (``box``). The per-frame B and C fit always uses the even box.
+        For the particles' z as a search computes it (reported for the template as
+        it is and with the matched envelope): the null variance from the image
+        around each particle weighted by the projections' mean energy profile
+        (``envelope``, as a search's per-pixel variance, the particle's own power
+        included) or by the whole box evenly (``box``). The per-frame B and C fit
+        always uses the even box.
     null_mean : bool
-        For the template envelope fit: subtract the null's mean (the correlation
-        with the mean projection over orientations, as a search's per-pixel mean)
-        and keep its power out of the null variance.
+        For the particles' z: subtract the null's mean (the correlation with the mean
+        projection over orientations, as a search's per-pixel mean) and keep its
+        power out of the null variance.
     n_envelope_orientations : int
         Random orientations for the energy profile.
     min_snr : float
@@ -218,12 +219,6 @@ class FrameWeightsEstimation(BaseModelTeamTomo):
         a frame weight table path. Off (None) by default.
     prior_sd_bfactor, prior_sd_log_scale : float | None
         The prior's sd for B (A^2) and C. A term is used only if its sd is set.
-    fit_envelope_correction : bool
-        Fit the smooth correction on top of the matched template envelope.
-    envelope_knots : int
-        Knots of the correction, uniform in sqrt(k).
-    envelope_knot_resolutions : tuple[float, float]
-        Resolutions (A) of the first and last knot.
     n_verify : int
         Particles per movie checked against Leopard-EM's own correlation.
     seed : int
@@ -246,9 +241,6 @@ class FrameWeightsEstimation(BaseModelTeamTomo):
     prior: str | None = None
     prior_sd_bfactor: float | None = None
     prior_sd_log_scale: float | None = None
-    fit_envelope_correction: bool = True
-    envelope_knots: int = Field(default=5, ge=2)
-    envelope_knot_resolutions: tuple[float, float] = (50.0, 2.9)
     n_verify: int = Field(default=3, ge=0)
     seed: int = 0
 

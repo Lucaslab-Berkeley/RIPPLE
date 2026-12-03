@@ -1,4 +1,4 @@
-"""Per-frame B-factors and a template envelope correction, estimated from particles.
+"""Per-frame B-factors, estimated from particles, and the z of a weighted sum.
 
 This is the fitting half of RIPPLE's ``estimate_frame_weights`` program; the
 correlation pieces it fits come from :mod:`ripple.core.particle_pieces`.
@@ -19,8 +19,10 @@ frames' power and the template's power per bin.
   by weighted least squares, every frame free; an optional Gaussian prior shrinks
   each frame's B and C towards a reference table (off by default).
 * :func:`bootstrap_bfactors`: errors from resampling particles or groups of them.
-* :func:`fit_envelope_correction`: a smooth 5-knot correction to the template's
-  matched envelope, chosen to maximise the particles' mean z on the weighted sum.
+* :func:`sum_coefficients`: a weighted sum's correlation and null variance per
+  particle, so its z under any template envelope is a few sums (used to report the
+  matched template's z; a smooth correction on top of the template is fitted in
+  PICASSO, which refines the projection).
 """
 
 from __future__ import annotations
@@ -31,11 +33,7 @@ from typing import Any
 
 import numpy as np
 import torch
-from scipy.interpolate import CubicSpline  # type: ignore[import-untyped, unused-ignore]
-from scipy.optimize import (  # type: ignore[import-untyped, unused-ignore]
-    least_squares,
-    minimize,
-)
+from scipy.optimize import least_squares  # type: ignore[import-untyped, unused-ignore]
 from scipy.sparse import csr_matrix  # type: ignore[import-untyped, unused-ignore]
 
 KMAX_CORNER = 0.5 * math.sqrt(2.0)  # the corner of a 2D spectrum, cycles / px
@@ -584,33 +582,7 @@ def groups_from_labels(labels: Any) -> list[np.ndarray]:
     return [np.where(inverse == u)[0] for u in order]
 
 
-# --- the template envelope correction ------------------------------------------------
-
-
-def knot_frequencies(
-    n_knots: int = 5, low_resolution: float = 50.0, high_resolution: float = 2.9
-) -> np.ndarray:
-    """Knots uniform in sqrt(k) between two resolutions (A), in 1/A."""
-    s = np.linspace(
-        math.sqrt(1 / low_resolution), math.sqrt(1 / high_resolution), n_knots
-    )
-    return np.asarray(s**2)
-
-
-def spline_correction(
-    frequency: np.ndarray, knots: np.ndarray, log_values: np.ndarray
-) -> np.ndarray:
-    """h(k): natural cubic spline of log h in sqrt(k) through the knots, flat outside.
-
-    The same curve as ``torch_fourier_filter.frame_weights.EnvelopeCorrection``.
-    """
-    s_knots = np.sqrt(np.asarray(knots, float))
-    lv = np.asarray(log_values, float)
-    if np.allclose(lv, lv[0]):
-        return np.full(np.shape(frequency), float(np.exp(lv[0])))
-    spline = CubicSpline(s_knots, lv, bc_type="natural")
-    s = np.sqrt(np.clip(np.asarray(frequency, float), 0, None))
-    return np.asarray(np.exp(spline(np.clip(s, s_knots[0], s_knots[-1]))))
+# --- a weighted sum's z under a template envelope -----------------------------------
 
 
 @dataclass
@@ -686,70 +658,3 @@ def sum_coefficients(
         vs.append(v)
         vars_.append(var * uu**2)
     return SumCoefficients(torch.cat(vs), torch.cat(vars_))
-
-
-def fit_envelope_correction(
-    coefficients: SumCoefficients,
-    base_envelope: np.ndarray,
-    frequency: np.ndarray,
-    knots: np.ndarray,
-    max_iterations: int = 800,
-) -> tuple[np.ndarray, dict]:
-    """Log values of the smooth correction that maximise the particles' mean z.
-
-    The template's envelope relative to the template the pieces were computed with
-    is ``h = base_envelope * spline(log_values)``, the spline through `knots`
-    (:func:`spline_correction`) with the first knot's value held at 0 (only the
-    shape matters). Nelder-Mead from no correction, steps of 0.3 in log h.
-
-    Parameters
-    ----------
-    coefficients : SumCoefficients
-        The particles on the weighted sum.
-    base_envelope : np.ndarray
-        ``(n_bins,)`` the envelope before correction, relative to the template the
-        pieces were computed with (the matched envelope divided by that template's
-        own envelope).
-    frequency : np.ndarray
-        ``(n_bins,)`` bin centres, 1/A.
-    knots : np.ndarray
-        ``(n_knots,)`` knot frequencies, 1/A.
-    max_iterations : int
-        Nelder-Mead iteration limit.
-
-    Returns
-    -------
-    tuple[np.ndarray, dict]
-        ``(log_values, info)``: ``(n_knots,)`` log h at the knots (first 0), and the
-        mean z before and after.
-    """
-    n_knots = len(knots)
-
-    def h_of(p: np.ndarray) -> np.ndarray:
-        lv = np.concatenate([[0.0], p])
-        return np.asarray(base_envelope * spline_correction(frequency, knots, lv))
-
-    def objective(p: np.ndarray) -> float:
-        return -float(coefficients.z(h_of(p)).mean())
-
-    x0 = np.zeros(n_knots - 1)
-    simplex = np.vstack([x0, 0.3 * np.eye(n_knots - 1)])
-    result = minimize(
-        objective,
-        x0,
-        method="Nelder-Mead",
-        options={
-            "maxiter": max_iterations,
-            "xatol": 1e-3,
-            "fatol": 1e-5,
-            "initial_simplex": simplex,
-        },
-    )
-    log_values = np.concatenate([[0.0], result.x])
-    info = {
-        "mean_z_base": -objective(x0),
-        "mean_z_corrected": -float(result.fun),
-        "iterations": int(result.nit),
-        "converged": bool(result.success),
-    }
-    return log_values, info

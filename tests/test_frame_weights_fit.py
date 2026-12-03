@@ -11,7 +11,6 @@ pytest.importorskip("torch_fourier_filter.frame_weights")
 
 # pylint: disable=wrong-import-position
 from torch_fourier_filter.dose_weight import critical_exposure
-from torch_fourier_filter.frame_weights import EnvelopeCorrection
 
 from ripple.config.frame_weights_config import (
     FrameWeightsMovie,
@@ -155,33 +154,7 @@ def test_groups_from_labels_keeps_first_appearance_order():
     assert [g.tolist() for g in groups] == [[0, 2], [1, 4], [3]]
 
 
-class TestEnvelope:
-    def test_spline_matches_torch_fourier_filter(self):
-        knots = fw.knot_frequencies(5, 50.0, 2.9)
-        lv = np.array([0.0, -0.1, 0.05, 0.12, -0.2])
-        k = np.linspace(0.0, 0.5, 200)
-        ours = fw.spline_correction(k, knots, lv)
-        ref = EnvelopeCorrection(torch.as_tensor(knots), torch.as_tensor(lv))(
-            torch.as_tensor(k)
-        )
-        assert np.allclose(ours, ref.numpy())
-        uniform = EnvelopeCorrection.uniform_knots(5, 50.0, 2.9)
-        assert np.allclose(knots, uniform.knot_frequency.numpy())
-
-    def test_fit_finds_a_better_envelope(self):
-        """With signal v_b ~ g_b and null var ~ 1, the best envelope is h ~ g."""
-        rng = np.random.default_rng(5)
-        k = np.linspace(1 / 50, 1 / 3, 24)
-        g = np.exp(-((np.sqrt(k) - 0.35) ** 2) / 0.02)
-        v = torch.as_tensor(g[None, None, :] + 0.05 * rng.standard_normal((200, 1, 24)))
-        coeffs = fw.SumCoefficients(v=v, var=torch.ones(200, 24, dtype=torch.float64))
-        knots = fw.knot_frequencies(5, 50.0, 2.9)
-        lv, info = fw.fit_envelope_correction(coeffs, np.ones(24), k, knots)
-        assert lv[0] == 0.0
-        assert info["mean_z_corrected"] > info["mean_z_base"] * 1.05
-        h = fw.spline_correction(k, knots, lv)
-        assert np.corrcoef(h, g)[0, 1] > 0.9
-
+class TestSumCoefficients:
     def test_sum_coefficients_shapes_and_whitening(self):
         c, cov = _synthetic_pieces(n=10)
         w = np.full((NF, NB), 1 / np.sqrt(NF))
