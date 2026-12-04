@@ -170,10 +170,10 @@ def main() -> None:
 
         # 4. Estimate motion: XC pre-pass seeds global shifts, then gradient
         #    optimizer refines at the configured deformation field resolution.
-        #    With alignment_config.use_mask_in_loss, the beam mask (shrunk by
-        #    loss_mask_erosion_percent of its radius) also restricts the optimizer's
-        #    loss, so the static beam edge and the fill outside it do not pin the
-        #    motion (docs/alignment_loss_mask.md).
+        #    With alignment_config.use_mask_in_loss, the beam mask (shrunk past its
+        #    edge: loss_mask_erosion_percent, auto or a percentage) also restricts the
+        #    optimizer's loss, so the static beam edge and the fill outside it do not
+        #    pin the motion (docs/alignment_loss_mask.md).
         deformation_field, trajectory = align_manager.estimate_motion(
             prepared,
             mask=beam_mask,

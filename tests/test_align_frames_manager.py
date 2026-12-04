@@ -9,6 +9,8 @@ so no expensive PyTorch computation occurs anywhere in this file.
 
 # pylint: disable=redefined-outer-name,protected-access
 
+import logging
+
 import mrcfile
 import numpy as np
 import pytest
@@ -545,23 +547,29 @@ class TestLossMask:
             written, beam.reshape(8, 2, 8, 2).mean((1, 3)) > 0.5
         )
 
-    def test_default_erosion_is_ten_percent(
-        self, computational_config, movie_config, output_config, monkeypatch
+    def test_default_erosion_is_auto_with_ten_percent_fallback(
+        self, computational_config, movie_config, output_config, monkeypatch, caplog
     ):
-        """The user gives the full beam mask; RIPPLE shrinks it by 10 % by default."""
+        """The user gives the full beam mask; RIPPLE measures the edge by default.
+
+        This beam is far too small for the edge measurement, so ``auto`` falls back
+        to shrinking it by 10 % and warns.
+        """
         cfg = AlignFramesConfig(
             deformation_field_resolution=(N_FRAMES, 2, 2), use_mask_in_loss=True
         )
-        assert cfg.loss_mask_erosion_percent == 10.0
+        assert cfg.loss_mask_erosion_percent == "auto"
         manager = _make_manager(computational_config, movie_config, output_config, cfg)
         calls = self._capture(monkeypatch)
         size = 64  # large enough for 10 % of the radius to span pixels
         y, x = torch.meshgrid(torch.arange(size), torch.arange(size), indexing="ij")
         beam = (((y - 32) ** 2 + (x - 32) ** 2) <= 28**2).float()
-        manager.estimate_motion(torch.randn(N_FRAMES, size, size), mask=beam)
+        with caplog.at_level(logging.WARNING, logger=afm_module.logger.name):
+            manager.estimate_motion(torch.randn(N_FRAMES, size, size), mask=beam)
         w = calls[0]["loss_mask"]
         torch.testing.assert_close(w, loss_mask_weights(beam, erosion_percent=10.0))
         assert 0 < float(w.sum()) < float(beam.sum())
+        assert "could not be measured" in caplog.text
 
     def test_raises_without_any_mask(
         self, computational_config, movie_config, output_config

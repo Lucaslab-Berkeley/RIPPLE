@@ -13,7 +13,7 @@ it for the motion fit only:
 alignment_config:
   use_mask_in_loss: true              # reuse the movie's mask (DeCo-LACE: the beam mask)
   # loss_mask_path: beam_mask.mrc     # ...or give the full beam mask separately
-  loss_mask_erosion_percent: 10.0     # default: shrink by 10 % for the motion fit; or "auto"
+  loss_mask_erosion_percent: auto     # default: measure the edge per movie; or a fixed %, e.g. 10
   loss_mask_min_patch_weight: 0.5     # drop patches mostly outside the shrunk mask
 output_config:
   loss_mask_output_path: loss_mask.mrc  # the shrunk mask at the sum's pixel size (2DTM search mask)
@@ -36,14 +36,17 @@ beam mask. On that dataset it carried 13× the interior's alignment-band varianc
 ellipse puts the ring across its edge, and up to about 150 Å inside it, because a
 beam is not a perfect ellipse.
 
-The mask is therefore shrunk for the motion fit: `loss_mask_erosion_percent` (default
-10) removes that percentage of the mask's radius, which reduces its diameter by the
-same percentage. The radius is that of a disc with the same area as the mask, which
-is robust to notches such as contamination at the beam edge. This is the familiar
+The mask is therefore shrunk for the motion fit. By default
+(`loss_mask_erosion_percent: auto`) RIPPLE measures how far the edge reaches into
+the mask in each movie and shrinks it by that plus a margin, direction by direction
+(see [`"auto"`](#auto-measuring-the-edge-in-each-movie) below). A number instead
+removes that percentage of the mask's radius, which reduces its diameter by the same
+percentage. The radius is that of a disc with the same area as the mask, which is
+robust to notches such as contamination at the beam edge. This is the familiar
 "6–10 % reduced ellipse" rule, applied only where it matters: the motion
 measurement. The sum, and the montage built from it, keep the whole beam.
 
-## Choosing the percentage
+## Choosing a fixed percentage
 
 Measured on two movies of that dataset (beam ≈ 4.3 µm, Otsu-threshold beam masks):
 60S matched-filter SNR relative to the same loss mask shrunk by 6 %.
@@ -60,11 +63,12 @@ Measured on two movies of that dataset (beam ≈ 4.3 µm, Otsu-threshold beam ma
 - **6–10 % works for beam masks.** Either clears the dark ring plus a margin much
   wider than the motion between frames; the mask is static, so that margin is
   needed.
-  - The **default is 10 %**. It also clears the ring for beam masks that follow the
-    edge less closely, such as RIPPLE's Sobel ellipse, where the ring reaches about
-    7 % inside.
+  - 10 % also clears the ring for beam masks that follow the edge less closely,
+    such as RIPPLE's Sobel ellipse, where the ring reaches about 7 % inside.
   - With masks that trace the edge closely (Otsu thresholds), 6 % was up to 0.9 %
-    better on one tile.
+    better on one movie.
+  - Which of the two is better depends on the movie; `auto` (the default) avoids
+    the choice.
 - **0 % ignores only the area outside the mask.** The ring stays in the loss and
   almost all of the gain is lost. Use 0 only for a mask that already excludes the
   beam edge.
@@ -77,8 +81,8 @@ On the six movies tested, the masked loss beat aligning the full crop by
 
 ## `"auto"`: measuring the edge in each movie
 
-`loss_mask_erosion_percent: auto` reads how far the edge reaches inside the mask
-from the movie itself (`ripple.core.loss_mask.beam_edge_extent`):
+`loss_mask_erosion_percent: auto`, the default, reads how far the edge reaches
+inside the mask from the movie itself (`ripple.core.loss_mask.beam_edge_extent`):
 
 - The plain frame sum (the edge is static, so it is sharp there) is band-passed like
   the alignment.
@@ -90,12 +94,14 @@ from the movie itself (`ripple.core.loss_mask.beam_edge_extent`):
 
 Each direction is then shrunk by its own extent plus 50 Å, at most 20 % of the radius.
 A mask that follows the beam loosely, or contamination at the edge, only costs the
-patches in that direction. On that dataset the edge reached 10–50 Å in most directions.
+patches in that direction. If the edge cannot be measured in any direction (a mask
+too small for the 700–1300 Å reference band), RIPPLE shrinks the mask by 10 % and
+logs a warning. On that dataset the edge reached 10–50 Å in most directions.
 
 | Shrink, vs fixed 6 % | movie A | movie B |
 |---|---|---|
-| fixed 10 % (default) | +0.4 % | −0.9 % |
-| `auto` | +0.3 % | +0.5 % |
+| fixed 10 % | +0.4 % | −0.9 % |
+| `auto` (default) | +0.3 % | +0.5 % |
 
 `auto` matched the best fixed value on each movie without tuning. It takes a few
 seconds (one frame sum and one FFT).

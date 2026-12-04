@@ -99,3 +99,19 @@ def test_auto_weights_drop_the_ring_and_keep_the_interior():
     assert float(w[depth > 400.0].min()) == 1.0  # the interior is in
     assert len(info["erosion_A"]) == 36
     assert 0 < info["median_erosion_percent"] < 20.0
+
+
+def test_auto_falls_back_to_ten_percent_when_the_edge_cannot_be_measured():
+    """A mask too small for the reference band inside its edge: shrink by 10 %."""
+    mask = _disc(n=128, r=50)  # 200 A radius at 4 A/px, reference band is 700-1300 A
+    image = np.random.default_rng(0).standard_normal(mask.shape).astype(np.float32)
+    weights, info = auto_loss_mask_weights(mask, image, 4.0)
+    assert info["fallback"]
+    torch.testing.assert_close(weights, loss_mask_weights(mask, erosion_percent=10))
+    assert info["median_erosion_percent"] == pytest.approx(10.0)
+
+
+def test_auto_reports_no_fallback_when_measured():
+    image, mask, px = _beam_with_static_edge(ring_a=20.0)
+    _, info = auto_loss_mask_weights(mask, image, px)
+    assert not info["fallback"]

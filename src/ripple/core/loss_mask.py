@@ -155,14 +155,17 @@ def auto_loss_mask_weights(
     margin: float = 50.0,
     max_percent: float = 20.0,
     n_sectors: int = 36,
+    fallback_percent: float = 10.0,
 ) -> tuple[torch.Tensor, dict]:
     """Loss-mask weights with an erosion read from the movie, direction by direction.
 
     In each angular sector the mask is shrunk by the beam edge's extent there
     (:func:`beam_edge_extent`) plus `margin`, at most `max_percent` of the mask's
     equal-area radius. Sectors where the extent cannot be measured take the median of
-    the others. A loosely fitted mask (e.g. an ellipse that misses the edge in some
-    directions) and edge contamination are handled locally.
+    the others. If it cannot be measured in any direction (e.g. a mask too small for
+    the reference band 700-1300 A inside its edge), the whole mask is shrunk by
+    `fallback_percent` instead. A loosely fitted mask (e.g. an ellipse that misses the
+    edge in some directions) and edge contamination are handled locally.
 
     Parameters
     ----------
@@ -183,27 +186,33 @@ def auto_loss_mask_weights(
         Largest erosion, in percent of the equal-area radius. Default 20.
     n_sectors : int
         Number of angular sectors. Default 36.
+    fallback_percent : float
+        Erosion, in percent of the equal-area radius, used when the edge cannot be
+        measured in any direction. Default 10.
 
     Returns
     -------
     tuple[torch.Tensor, dict]
         float32 (height, width) weights (0 or 1) on the CPU, and a summary with the
-        per-sector edge extent and erosion (Angstroms) and the median erosion in
-        percent of the radius.
+        per-sector edge extent and erosion (Angstroms), the median erosion in
+        percent of the radius, and whether the fallback was used.
     """
     inside = np.asarray(torch.as_tensor(mask).detach().cpu()) > 0.5
     if inside.all() or not inside.any():
-        return torch.from_numpy(inside.astype(np.float32)), {"erosion_A": []}
+        return torch.from_numpy(inside.astype(np.float32)), {
+            "erosion_A": [],
+            "fallback": False,
+        }
     extent = beam_edge_extent(
         frame_sum, inside, pixel_size, frequency_range, b_factor, n_sectors=n_sectors
     )
-    filled = np.where(
-        np.isfinite(extent),
-        extent,
-        np.nanmedian(extent) if np.isfinite(extent).any() else 0.0,
-    )
     radius_a = float(np.sqrt(inside.sum() / np.pi)) * pixel_size
-    erosion = np.minimum(filled + margin, max_percent / 100.0 * radius_a)
+    fallback = not np.isfinite(extent).any()
+    if fallback:
+        erosion = np.full(n_sectors, fallback_percent / 100.0 * radius_a)
+    else:
+        filled = np.where(np.isfinite(extent), extent, np.nanmedian(extent))
+        erosion = np.minimum(filled + margin, max_percent / 100.0 * radius_a)
     depth = distance_transform_edt(inside) * pixel_size
     rows, cols = np.nonzero(inside)
     cy, cx = rows.mean(), cols.mean()
@@ -215,5 +224,6 @@ def auto_loss_mask_weights(
         "edge_extent_A": [None if not np.isfinite(e) else float(e) for e in extent],
         "erosion_A": erosion.tolist(),
         "median_erosion_percent": float(100.0 * np.median(erosion) / radius_a),
+        "fallback": fallback,
     }
     return torch.from_numpy(weights), info

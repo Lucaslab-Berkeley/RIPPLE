@@ -151,12 +151,14 @@ class AlignFramesConfig(BaseAlignmentConfig):
         its radius (that of a disc with the same area): the mask's diameter is
         reduced by this percentage. Give the full (unshrunk) beam mask. The edge of a
         DeCo-LACE beam is a dark, static ring just inside the illuminated area; left
-        in the loss it pins the alignment towards zero motion. Use 0 only for a mask
-        that already excludes the beam edge. ``"auto"`` measures how far the edge
-        reaches inside the mask from the movie's frame sum, direction by direction,
-        and shrinks each direction by that plus 50 A (at most 20 %); see
-        :func:`ripple.core.loss_mask.auto_loss_mask_weights`. See
-        ``docs/alignment_loss_mask.md``. Default 10.
+        in the loss it pins the alignment towards zero motion. ``"auto"`` (the
+        default) measures how far the edge reaches inside the mask from the movie's
+        frame sum, direction by direction, and shrinks each direction by that plus
+        50 A (at most 20 %; 10 % where the edge cannot be measured); see
+        :func:`ripple.core.loss_mask.auto_loss_mask_weights`. A number fixes the
+        percentage instead: 6-10 % works for beam masks; use 0 only for a mask that
+        already excludes the beam edge. See ``docs/alignment_loss_mask.md``.
+        Default "auto".
     loss_mask_min_patch_weight: float
         Patches whose mean loss-mask weight is below this are dropped; the others
         count in proportion to their mean weight. Default 0.5.
@@ -172,7 +174,7 @@ class AlignFramesConfig(BaseAlignmentConfig):
     loss_mask_path: str | None = None
     loss_mask_erosion_percent: (
         Annotated[float, Field(ge=0, lt=100)] | Literal["auto"]
-    ) = 10.0
+    ) = "auto"
     loss_mask_min_patch_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
 
     @property

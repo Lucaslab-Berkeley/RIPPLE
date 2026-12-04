@@ -101,8 +101,9 @@ class AlignFramesManager(BaseModelTeamTomo):
         ``movie_config.mask_path``. It is cropped as the movie was (`crop_bounds`; if
         None and the source does not already have the movie's shape, the bounds
         :meth:`~ripple.config.MovieConfig.prepare` derives from the movie's mask),
-        then shrunk by ``loss_mask_erosion_percent`` of its radius, or, for
-        ``"auto"``, by the beam edge's extent measured in the movie's frame sum.
+        then shrunk by the beam edge's extent measured in the movie's frame sum
+        (``loss_mask_erosion_percent: "auto"``, the default) or by a fixed
+        percentage of its radius.
 
         Parameters
         ----------
@@ -159,7 +160,13 @@ class AlignFramesManager(BaseModelTeamTomo):
                 b_factor=cfg.b_factor,
             )
             erosion = info["erosion_A"]
-            if erosion:
+            if info.get("fallback"):
+                logger.warning(
+                    "Loss mask auto erosion: the beam edge could not be measured "
+                    "in any direction; shrinking the mask by %.1f %% of its radius",
+                    info["median_erosion_percent"],
+                )
+            elif erosion:
                 logger.info(
                     "Loss mask auto erosion: median %.1f %% of the radius, "
                     "%.0f-%.0f A over %d directions",
