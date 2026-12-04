@@ -1,5 +1,7 @@
 """Manager for aligning frames of a cryo-EM movie."""
 
+import inspect
+import logging
 from typing import Any, ClassVar
 
 import torch
@@ -19,8 +21,12 @@ from ripple.config import (
     MovieConfig,
     OutputConfig,
 )
-from ripple.core.crop_bounds import CropBounds
+from ripple.core.crop_bounds import CropBounds, crop_movie
+from ripple.core.loss_mask import auto_loss_mask_weights, loss_mask_weights
 from ripple.managers import manager_utils
+from ripple.utils.data_io import load_tensor_from_path, write_mrc_from_tensor
+
+logger = logging.getLogger(__name__)
 
 
 class AlignFramesManager(BaseModelTeamTomo):
@@ -36,6 +42,7 @@ class AlignFramesManager(BaseModelTeamTomo):
         self,
         movie: torch.Tensor,
         initial_deformation_field: DeformationField | None = None,
+        loss_mask: torch.Tensor | None = None,
     ) -> dict[str, Any]:
         """Build the kwargs for :func:`~torch_motion_correction.estimate_local_motion`.
 
@@ -48,13 +55,15 @@ class AlignFramesManager(BaseModelTeamTomo):
             result of a previous alignment pass). When None the manager falls
             back to ``alignment_config.initial_deformation_field``, which loads
             from disk or returns None for zero-initialisation.
+        loss_mask: torch.Tensor | None
+            (height, width) loss weights from :meth:`loss_mask`, or None for none.
         """
         deformation_field = (
             initial_deformation_field
             if initial_deformation_field is not None
             else self.alignment_config.initial_deformation_field
         )
-        return {
+        kwargs = {
             "image": movie,
             "initial_deformation_field": deformation_field,
             "pixel_spacing": self.movie_config.pixel_size,
@@ -66,6 +75,129 @@ class AlignFramesManager(BaseModelTeamTomo):
             "optimization": self.alignment_config.as_optimization_config,
             "device": self.computational_config.gpu_device,
         }
+        if loss_mask is not None:
+            params = inspect.signature(estimate_local_motion).parameters
+            if "loss_mask" not in params:
+                raise ValueError(
+                    "A loss mask needs a torch-motion-correction whose "
+                    "estimate_local_motion accepts 'loss_mask' (teamtomo/teamtomo, "
+                    "branch jd/tmc-loss-mask or later)."
+                )
+            kwargs["loss_mask"] = loss_mask
+            kwargs["min_patch_weight"] = (
+                self.alignment_config.loss_mask_min_patch_weight
+            )
+        return kwargs
+
+    def loss_mask(
+        self,
+        movie: torch.Tensor,
+        mask: torch.Tensor | None = None,
+        crop_bounds: CropBounds | None = None,
+    ) -> torch.Tensor | None:
+        """The patch optimizer's loss weights, or None if no loss mask is configured.
+
+        The source is ``alignment_config.loss_mask_path`` if set, else `mask`, else
+        ``movie_config.mask_path``. It is cropped as the movie was (`crop_bounds`; if
+        None and the source does not already have the movie's shape, the bounds
+        :meth:`~ripple.config.MovieConfig.prepare` derives from the movie's mask),
+        then shrunk by the beam edge's extent measured in the movie's frame sum
+        (``loss_mask_erosion_percent: "auto"``, the default) or by a fixed
+        percentage of its radius.
+
+        Parameters
+        ----------
+        movie: torch.Tensor
+            The prepared movie, (frames, height, width).
+        mask: torch.Tensor | None
+            The (uncropped) mask the movie was prepared with, if any.
+        crop_bounds: CropBounds | None
+            The crop bounds the movie was prepared with, if any.
+
+        Returns
+        -------
+        torch.Tensor | None
+            float32 (height, width) weights in [0, 1], or None.
+
+        Raises
+        ------
+        ValueError
+            If a loss mask is requested but there is no mask to use, or the mask does
+            not match the movie's frame shape after cropping.
+        """
+        cfg = self.alignment_config
+        if not cfg.uses_loss_mask:
+            return None
+        movie_mask = mask if mask is not None else self.movie_config.mask
+        if cfg.loss_mask_path is not None:
+            source = load_tensor_from_path(cfg.loss_mask_path, expected_ndim=2)
+        elif movie_mask is not None:
+            source = movie_mask
+        else:
+            raise ValueError(
+                "use_mask_in_loss is set but there is no mask: pass one to "
+                "estimate_motion, or set movie_config.mask_path or "
+                "alignment_config.loss_mask_path."
+            )
+        source = source.detach().cpu()
+        frame_shape = tuple(movie.shape[-2:])
+        if crop_bounds is None and tuple(source.shape) != frame_shape:
+            if movie_mask is not None:
+                crop_bounds = self.movie_config.compute_crop_bounds(movie_mask.cpu())
+        if crop_bounds is not None:
+            source = crop_movie(source, crop_bounds)
+        if tuple(source.shape) != frame_shape:
+            raise ValueError(
+                f"loss mask shape {tuple(source.shape)} does not match the movie's "
+                f"frame shape {frame_shape}"
+            )
+        if cfg.loss_mask_erosion_percent == "auto":
+            weights, info = auto_loss_mask_weights(
+                source,
+                movie.sum(dim=0).cpu(),
+                pixel_size=self.movie_config.pixel_size,
+                frequency_range=cfg.frequency_range,
+                b_factor=cfg.b_factor,
+            )
+            erosion = info["erosion_A"]
+            if info.get("fallback"):
+                logger.warning(
+                    "Loss mask auto erosion: the beam edge could not be measured "
+                    "in any direction; shrinking the mask by %.1f %% of its radius",
+                    info["median_erosion_percent"],
+                )
+            elif erosion:
+                logger.info(
+                    "Loss mask auto erosion: median %.1f %% of the radius, "
+                    "%.0f-%.0f A over %d directions",
+                    info["median_erosion_percent"],
+                    min(erosion),
+                    max(erosion),
+                    len(erosion),
+                )
+            return weights
+        return loss_mask_weights(source, erosion_percent=cfg.loss_mask_erosion_percent)
+
+    def save_loss_mask(self, loss_mask: torch.Tensor) -> None:
+        """Write the loss mask, binned to the sum's pixel size, if a path is set.
+
+        Parameters
+        ----------
+        loss_mask: torch.Tensor
+            (height, width) weights at the movie's pixel size (from :meth:`loss_mask`).
+        """
+        path = self.output_config.loss_mask_output_path
+        if path is None:
+            return
+        f = int(self.movie_config.super_resolution_factor)
+        h, w = loss_mask.shape[0] // f * f, loss_mask.shape[1] // f * f
+        binned = loss_mask[:h, :w].reshape(h // f, f, w // f, f).mean(dim=(1, 3))
+        write_mrc_from_tensor(
+            data=(binned > 0.5).to(torch.float32),
+            mrc_path=path,
+            overwrite=self.output_config.allow_file_overwrite,
+            pixel_size=self.movie_config.output_pixel_size,
+        )
 
     def prepare_movie(
         self,
@@ -141,6 +273,8 @@ class AlignFramesManager(BaseModelTeamTomo):
         self,
         movie: torch.Tensor,
         initial_deformation_field: DeformationField | None = None,
+        mask: torch.Tensor | None = None,
+        crop_bounds: CropBounds | None = None,
     ) -> tuple[DeformationField, OptimizationTracker]:
         """Estimate motion via optional XC pre-pass then gradient-based optimization.
 
@@ -158,6 +292,12 @@ class AlignFramesManager(BaseModelTeamTomo):
             Explicit starting field. If None, falls back to
             ``alignment_config.deformation_field_path`` (or zero-initialisation if
             that is unset). Only allowed when ``use_xc_prepass`` is False.
+        mask: torch.Tensor | None
+            The (uncropped) mask the movie was prepared with, used as the loss mask
+            if ``alignment_config.use_mask_in_loss`` is set (see :meth:`loss_mask`).
+            The XC pre-pass always uses the whole frame.
+        crop_bounds: CropBounds | None
+            The crop bounds the movie was prepared with, applied to the loss mask.
 
         Returns
         -------
@@ -202,7 +342,12 @@ class AlignFramesManager(BaseModelTeamTomo):
                 downsample_factor=self.alignment_config.xc_prepass_downsample_factor,
             )
 
-        kwargs = self._setup_estimation_kwargs(movie, initial_deformation_field)
+        loss_mask = self.loss_mask(movie, mask=mask, crop_bounds=crop_bounds)
+        if loss_mask is not None:
+            self.save_loss_mask(loss_mask)
+        kwargs = self._setup_estimation_kwargs(
+            movie, initial_deformation_field, loss_mask=loss_mask
+        )
         with torch.enable_grad():
             return estimate_local_motion(**kwargs)  # type: ignore[no-any-return]
 

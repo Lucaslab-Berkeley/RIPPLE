@@ -53,6 +53,7 @@ class MovieOutputPaths:
     rendered_movie_output_path: str | None
     non_dw_sum_output_path: str | None
     loss_trajectories_output_path: str | None
+    loss_mask_output_path: str | None
 
 
 def build_movie_outputs(
@@ -95,6 +96,9 @@ def build_movie_outputs(
                 loss_trajectories_output_path=_stem_prefixed(
                     output_templates.loss_trajectories_output_path, stem
                 ),
+                loss_mask_output_path=_stem_prefixed(
+                    output_templates.loss_mask_output_path, stem
+                ),
             )
         )
     return outputs
@@ -133,6 +137,7 @@ def main() -> None:
         out_cfg.rendered_movie_output_path = outputs.rendered_movie_output_path
         out_cfg.non_dw_sum_output_path = outputs.non_dw_sum_output_path
         out_cfg.loss_trajectories_output_path = outputs.loss_trajectories_output_path
+        out_cfg.loss_mask_output_path = outputs.loss_mask_output_path
 
         # Skip movies whose outputs already exist, rather than aborting the loop. All
         # outputs are checked before any work starts on this movie.
@@ -165,7 +170,15 @@ def main() -> None:
 
         # 4. Estimate motion: XC pre-pass seeds global shifts, then gradient
         #    optimizer refines at the configured deformation field resolution.
-        deformation_field, trajectory = align_manager.estimate_motion(prepared)
+        #    With alignment_config.use_mask_in_loss, the beam mask (shrunk past its
+        #    edge: loss_mask_erosion_percent, auto or a percentage) also restricts the
+        #    optimizer's loss, so the static beam edge and the fill outside it do not
+        #    pin the motion (docs/alignment_loss_mask.md).
+        deformation_field, trajectory = align_manager.estimate_motion(
+            prepared,
+            mask=beam_mask,
+            crop_bounds=beam_mask_result.output_crop_bounds,
+        )
 
         # 5. Apply the deformation field and write all configured outputs.
         align_manager.correct_and_save(prepared, deformation_field, trajectory)

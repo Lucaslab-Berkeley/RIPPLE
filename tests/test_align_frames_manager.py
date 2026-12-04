@@ -9,6 +9,8 @@ so no expensive PyTorch computation occurs anywhere in this file.
 
 # pylint: disable=redefined-outer-name,protected-access
 
+import logging
+
 import mrcfile
 import numpy as np
 import pytest
@@ -20,6 +22,7 @@ from ripple.config import (
     MovieConfig,
     OutputConfig,
 )
+from ripple.core.loss_mask import loss_mask_weights
 from ripple.managers import align_frames_manager as afm_module
 from ripple.managers.align_frames_manager import AlignFramesManager
 
@@ -389,6 +392,215 @@ class TestEstimateMotion:
 
         with pytest.raises(ValueError, match="Cannot use both"):
             manager.estimate_motion(movie)
+
+
+class TestLossMask:
+    """Alignment loss mask: built from the movie mask and passed to the backend."""
+
+    @staticmethod
+    def _capture(monkeypatch):
+        calls = []
+
+        def fake_local(image, loss_mask=None, min_patch_weight=0.5, **kw):
+            calls.append(
+                dict(
+                    kw,
+                    image=image,
+                    loss_mask=loss_mask,
+                    min_patch_weight=min_patch_weight,
+                )
+            )
+            return "FINAL_FIELD", "TRAJECTORY"
+
+        monkeypatch.setattr(afm_module, "estimate_global_motion", lambda **kw: None)
+        monkeypatch.setattr(afm_module, "estimate_local_motion", fake_local)
+        return calls
+
+    def test_no_loss_mask_by_default(self, manager, monkeypatch):
+        calls = []
+        monkeypatch.setattr(afm_module, "estimate_global_motion", lambda **kw: None)
+        monkeypatch.setattr(
+            afm_module,
+            "estimate_local_motion",
+            lambda **kw: calls.append(kw) or ("FINAL_FIELD", "TRAJECTORY"),
+        )
+        manager.estimate_motion(torch.randn(N_FRAMES, HEIGHT, WIDTH))
+        assert "loss_mask" not in calls[0]
+        assert manager.loss_mask(torch.zeros(N_FRAMES, HEIGHT, WIDTH)) is None
+
+    def test_movie_mask_used_when_enabled(
+        self, computational_config, movie_config, output_config, mask_array, monkeypatch
+    ):
+        alignment_config = AlignFramesConfig(
+            deformation_field_resolution=(N_FRAMES, 2, 2),
+            use_mask_in_loss=True,
+            loss_mask_erosion_percent=0.0,
+            loss_mask_min_patch_weight=0.25,
+        )
+        manager = _make_manager(
+            computational_config, movie_config, output_config, alignment_config
+        )
+        calls = self._capture(monkeypatch)
+        manager.estimate_motion(torch.randn(N_FRAMES, HEIGHT, WIDTH))
+        np.testing.assert_array_equal(calls[0]["loss_mask"].numpy(), mask_array)
+        assert calls[0]["min_patch_weight"] == 0.25
+
+    def test_explicit_mask_and_crop_bounds(
+        self, computational_config, movie_config, output_config, monkeypatch
+    ):
+        alignment_config = AlignFramesConfig(
+            deformation_field_resolution=(N_FRAMES, 2, 2),
+            use_mask_in_loss=True,
+            loss_mask_erosion_percent=0.0,
+        )
+        manager = _make_manager(
+            computational_config, movie_config, output_config, alignment_config
+        )
+        calls = self._capture(monkeypatch)
+        beam = torch.zeros(HEIGHT, WIDTH)
+        beam[2:14, 2:14] = 1.0
+        bounds = {"min_y": 2, "max_y": 13, "min_x": 2, "max_x": 13}
+        manager.estimate_motion(
+            torch.randn(N_FRAMES, 12, 12), mask=beam, crop_bounds=bounds
+        )
+        assert tuple(calls[0]["loss_mask"].shape) == (12, 12)
+        assert float(calls[0]["loss_mask"].min()) == 1.0
+
+    def test_loss_mask_path_overrides_and_erodes(
+        self, tmp_path, computational_config, movie_config, output_config, monkeypatch
+    ):
+        loss = np.zeros((HEIGHT, WIDTH), dtype=np.float32)
+        loss[1:15, 1:15] = 1.0  # differs from the movie's own mask (4:12)
+        alignment_config = AlignFramesConfig(
+            deformation_field_resolution=(N_FRAMES, 2, 2),
+            loss_mask_path=_write_mrc(tmp_path / "loss.mrc", loss),
+            # largest inscribed radius 7 px: 30 % drops the outer 2 px ring
+            loss_mask_erosion_percent=30.0,
+        )
+        manager = _make_manager(
+            computational_config, movie_config, output_config, alignment_config
+        )
+        calls = self._capture(monkeypatch)
+        manager.estimate_motion(torch.randn(N_FRAMES, HEIGHT, WIDTH))
+        w = calls[0]["loss_mask"]
+        assert float(w[:3].max()) == 0.0 and float(w[:, :3].max()) == 0.0
+        assert float(w[3:13, 3:13].min()) == 1.0  # wider than the movie mask: path won
+
+    def test_auto_erosion_uses_the_frame_sum(
+        self, computational_config, movie_config, output_config, monkeypatch
+    ):
+        cfg = AlignFramesConfig(
+            deformation_field_resolution=(N_FRAMES, 2, 2),
+            use_mask_in_loss=True,
+            loss_mask_erosion_percent="auto",
+            frequency_range=(200.0, 8.0),
+            b_factor=300.0,
+        )
+        manager = _make_manager(computational_config, movie_config, output_config, cfg)
+        seen = {}
+
+        def fake_auto(mask, frame_sum, pixel_size, frequency_range, b_factor):
+            seen.update(
+                frame_sum=frame_sum,
+                pixel_size=pixel_size,
+                band=frequency_range,
+                b=b_factor,
+            )
+            return torch.ones_like(mask, dtype=torch.float32), {"erosion_A": []}
+
+        monkeypatch.setattr(afm_module, "auto_loss_mask_weights", fake_auto)
+        movie = torch.randn(N_FRAMES, HEIGHT, WIDTH)
+        manager.loss_mask(movie, mask=torch.ones(HEIGHT, WIDTH))
+        torch.testing.assert_close(seen["frame_sum"], movie.sum(0))
+        assert seen["pixel_size"] == movie_config.pixel_size
+        assert seen["band"] == (200.0, 8.0) and seen["b"] == 300.0
+
+    def test_auto_and_numbers_accepted_other_strings_not(self):
+        base = {"deformation_field_resolution": (N_FRAMES, 2, 2)}
+        assert AlignFramesConfig(**base, loss_mask_erosion_percent="auto")
+        assert AlignFramesConfig(**base, loss_mask_erosion_percent=6)
+        with pytest.raises(ValueError):
+            AlignFramesConfig(**base, loss_mask_erosion_percent="six")
+        with pytest.raises(ValueError):
+            AlignFramesConfig(**base, loss_mask_erosion_percent=100)
+
+    def test_loss_mask_output_is_binned_to_the_sum(
+        self, tmp_path, computational_config, movie_config, monkeypatch
+    ):
+        out = OutputConfig(loss_mask_output_path=str(tmp_path / "loss_mask.mrc"))
+        superres = movie_config.model_copy(update={"super_resolution_factor": 2})
+        cfg = AlignFramesConfig(
+            deformation_field_resolution=(N_FRAMES, 2, 2),
+            use_mask_in_loss=True,
+            loss_mask_erosion_percent=0.0,
+        )
+        manager = _make_manager(computational_config, superres, out, cfg)
+        self._capture(monkeypatch)
+        beam = torch.zeros(HEIGHT, WIDTH)
+        beam[4:12, 2:14] = 1.0
+        manager.estimate_motion(torch.randn(N_FRAMES, HEIGHT, WIDTH), mask=beam)
+        with mrcfile.open(tmp_path / "loss_mask.mrc") as mrc:
+            written = np.asarray(mrc.data)
+            assert float(mrc.voxel_size.x) == pytest.approx(superres.output_pixel_size)
+        assert written.shape == (HEIGHT // 2, WIDTH // 2)
+        np.testing.assert_array_equal(
+            written, beam.reshape(8, 2, 8, 2).mean((1, 3)) > 0.5
+        )
+
+    def test_default_erosion_is_auto_with_ten_percent_fallback(
+        self, computational_config, movie_config, output_config, monkeypatch, caplog
+    ):
+        """The user gives the full beam mask; RIPPLE measures the edge by default.
+
+        This beam is far too small for the edge measurement, so ``auto`` falls back
+        to shrinking it by 10 % and warns.
+        """
+        cfg = AlignFramesConfig(
+            deformation_field_resolution=(N_FRAMES, 2, 2), use_mask_in_loss=True
+        )
+        assert cfg.loss_mask_erosion_percent == "auto"
+        manager = _make_manager(computational_config, movie_config, output_config, cfg)
+        calls = self._capture(monkeypatch)
+        size = 64  # large enough for 10 % of the radius to span pixels
+        y, x = torch.meshgrid(torch.arange(size), torch.arange(size), indexing="ij")
+        beam = (((y - 32) ** 2 + (x - 32) ** 2) <= 28**2).float()
+        with caplog.at_level(logging.WARNING, logger=afm_module.logger.name):
+            manager.estimate_motion(torch.randn(N_FRAMES, size, size), mask=beam)
+        w = calls[0]["loss_mask"]
+        torch.testing.assert_close(w, loss_mask_weights(beam, erosion_percent=10.0))
+        assert 0 < float(w.sum()) < float(beam.sum())
+        assert "could not be measured" in caplog.text
+
+    def test_raises_without_any_mask(
+        self, computational_config, movie_config, output_config
+    ):
+        no_mask = movie_config.model_copy(update={"mask_path": None})
+        alignment_config = AlignFramesConfig(
+            deformation_field_resolution=(N_FRAMES, 2, 2),
+            use_mask_in_loss=True,
+            loss_mask_erosion_percent=0.0,
+        )
+        manager = _make_manager(
+            computational_config, no_mask, output_config, alignment_config
+        )
+        with pytest.raises(ValueError, match="no mask"):
+            manager.loss_mask(torch.zeros(N_FRAMES, HEIGHT, WIDTH))
+
+    def test_raises_on_shape_mismatch(
+        self, computational_config, movie_config, output_config
+    ):
+        alignment_config = AlignFramesConfig(
+            deformation_field_resolution=(N_FRAMES, 2, 2),
+            use_mask_in_loss=True,
+            loss_mask_erosion_percent=0.0,
+        )
+        manager = _make_manager(
+            computational_config, movie_config, output_config, alignment_config
+        )
+        with pytest.raises(ValueError, match="does not match"):
+            manager.loss_mask(
+                torch.zeros(N_FRAMES, HEIGHT + 2, WIDTH), mask=torch.ones(HEIGHT, WIDTH)
+            )
 
 
 # ---------------------------------------------------------------------------

@@ -134,6 +134,34 @@ class AlignFramesConfig(BaseAlignmentConfig):
         to 2 or 4 for very large (e.g. super-resolution) movies to reduce peak GPU
         memory. Only affects the whole-image pre-pass seed, not the patch-based local
         optimizer. Default is 1 (no downsampling).
+    use_mask_in_loss: bool
+        Restrict the patch optimizer's loss to the movie's mask: the mask passed to
+        :meth:`~ripple.managers.AlignFramesManager.estimate_motion` (e.g. the
+        DeCo-LACE pipeline's beam mask), or else ``movie_config.mask_path``. Pixels
+        outside the mask, shrunk by ``loss_mask_erosion_percent``, do not count; the
+        movie itself is unchanged, so the whole beam (and any noise fill) still goes
+        into the sum. See ``docs/alignment_loss_mask.md``. Default False.
+    loss_mask_path: str | None
+        A (height, width) loss mask file (the full beam) in the frame of the movie as
+        RIPPLE reads it (TIFF movies are read with the Y axis flipped, see
+        ``MovieConfig``), used instead of the movie's mask. Setting it turns the loss
+        mask on. Default None.
+    loss_mask_erosion_percent: float | Literal["auto"]
+        How much the loss mask is shrunk, for the motion fit only, as a percentage of
+        its radius (that of a disc with the same area): the mask's diameter is
+        reduced by this percentage. Give the full (unshrunk) beam mask. The edge of a
+        DeCo-LACE beam is a dark, static ring just inside the illuminated area; left
+        in the loss it pins the alignment towards zero motion. ``"auto"`` (the
+        default) measures how far the edge reaches inside the mask from the movie's
+        frame sum, direction by direction, and shrinks each direction by that plus
+        50 A (at most 20 %; 10 % where the edge cannot be measured); see
+        :func:`ripple.core.loss_mask.auto_loss_mask_weights`. A number fixes the
+        percentage instead: 6-10 % works for beam masks; use 0 only for a mask that
+        already excludes the beam edge. See ``docs/alignment_loss_mask.md``.
+        Default "auto".
+    loss_mask_min_patch_weight: float
+        Patches whose mean loss-mask weight is below this are dropped; the others
+        count in proportion to their mean weight. Default 0.5.
     """
 
     patch_shape: tuple[PositiveInt, PositiveInt] = (1024, 1024)
@@ -142,6 +170,17 @@ class AlignFramesConfig(BaseAlignmentConfig):
     frequency_range: tuple[PositiveFloat, PositiveFloat] = (300, 10)
     use_xc_prepass: bool = True
     xc_prepass_downsample_factor: PositiveInt = 1
+    use_mask_in_loss: bool = False
+    loss_mask_path: str | None = None
+    loss_mask_erosion_percent: (
+        Annotated[float, Field(ge=0, lt=100)] | Literal["auto"]
+    ) = "auto"
+    loss_mask_min_patch_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
+
+    @property
+    def uses_loss_mask(self) -> bool:
+        """Whether the patch optimizer's loss is restricted to a mask."""
+        return self.use_mask_in_loss or self.loss_mask_path is not None
 
     @field_validator("frequency_range")  # type: ignore[misc]
     @classmethod
