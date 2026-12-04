@@ -6,12 +6,14 @@ A sum is dose weighted in one of three ways, chosen by a single string:
   frequency by ``sqrt(sum_f w_f^2)``. This is the code path RIPPLE has always used,
   and it is unchanged.
 * ``"default"``: RELION's per-frame model ``w_f(k) = exp(B_f k^2 / 4 + C_f)``, with
-  B_f and C_f taken from the default curve in cumulative exposure that ships with
-  ``torch_fourier_filter.frame_weights``. The weights are normalised in the same
-  way as G&G's.
-* a path to a ``FrameWeightTable`` JSON file, for example the output of RIPPLE's
-  ``estimate_frame_weights`` program. The table is indexed by exposure, so it is
-  resampled onto the movie's frames.
+  B_f and C_f taken from RIPPLE's default curve in cumulative exposure
+  (:func:`ripple.core.frame_weight_table.default_frame_bfactors`). The weights are
+  normalised in the same way as G&G's.
+* a path to a :class:`~ripple.core.frame_weight_table.FrameWeightTable` JSON file,
+  for example the output of RIPPLE's ``estimate_frame_weights`` program. The table
+  is indexed by exposure, so it is resampled onto the movie's frames.
+
+The weights themselves are computed by ``torch_fourier_filter.frame_weights``.
 """
 
 from __future__ import annotations
@@ -21,10 +23,14 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from ripple.core.frame_weight_table import (
+    FrameWeightTable,
+    default_frame_bfactors,
+    frame_exposures,
+)
+
 if TYPE_CHECKING:
     from types import ModuleType
-
-    from torch_fourier_filter.frame_weights import FrameWeightTable
 
 DOSE_WEIGHTING_GG = "gg"
 DOSE_WEIGHTING_DEFAULT = "default"
@@ -126,13 +132,10 @@ def movie_frame_weight_table(
     mode = validate_dose_weighting(dose_weighting)
     if mode == DOSE_WEIGHTING_GG:
         return None
-    fwm = frame_weights_module()
-    start, end = fwm.frame_exposures(n_frames, pre_exposure, fluence_per_frame)
+    start, end = frame_exposures(n_frames, pre_exposure, fluence_per_frame)
     if mode == DOSE_WEIGHTING_DEFAULT:
-        table = fwm.default_frame_bfactors(start, end, voltage)
-    else:
-        table = fwm.FrameWeightTable.from_json(dose_weighting).resample(start, end)
-    return table  # type: ignore[no-any-return, unused-ignore]
+        return default_frame_bfactors(start, end, voltage)
+    return FrameWeightTable.from_json(dose_weighting).resample(start, end)
 
 
 def gg_frame_weights(

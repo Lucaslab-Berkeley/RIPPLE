@@ -11,7 +11,7 @@ import torch
 from pydantic import Field, PositiveInt, model_validator
 from teamtomo_basemodel import BaseModelTeamTomo
 
-from ripple.core.dose_weighting import frame_weights_module
+from ripple.core.frame_weight_table import envelope_curve_at
 
 
 class FrameWeightsMovie(BaseModelTeamTomo):
@@ -83,16 +83,17 @@ class FrameWeightsMovie(BaseModelTeamTomo):
 class TemplateEnvelopeSource(BaseModelTeamTomo):
     """The radial envelope the search template already carries.
 
-    The estimator's correlations use this template, so the envelope it writes (matched
-    to the estimated weights, times the fitted correction) is found relative to it.
+    The estimator's correlations use this template, so the envelope it writes
+    (matched to the estimated weights) is found relative to it.
 
     Attributes
     ----------
     kind : Literal["none", "ttsim3d", "file"]
         ``none``: simulated without a dose filter. ``ttsim3d``: ttsim3d's cumulative
         G&G dose filter over ``[dose_start, dose_end]``, then ``modify_signal``.
-        ``file``: a ``TemplateEnvelope`` JSON (for example the default envelope, or
-        an earlier estimate) that the template was filtered with.
+        ``file``: the radial envelope file (CSV, see
+        :func:`ripple.core.frame_weight_table.write_envelope_csv`) the template was
+        filtered with, for example the default envelope or an earlier estimate.
     dose_start, dose_end : float
         ttsim3d's dose range, e-/A^2 (as given to ttsim3d: at 200 kV the study's
         templates used 50 / 0.8).
@@ -125,8 +126,7 @@ class TemplateEnvelopeSource(BaseModelTeamTomo):
             return np.ones(k.shape)
         if self.kind == "file":
             assert self.path is not None
-            envelope = frame_weights_module().TemplateEnvelope.from_json(self.path)
-            return np.asarray(envelope(k).numpy())
+            return envelope_curve_at(self.path, k.numpy())
         # pylint: disable=import-outside-toplevel
         from torch_fourier_filter.dose_weight import critical_exposure
 
@@ -255,8 +255,8 @@ class FrameWeightsOutput(BaseModelTeamTomo):
     allow_file_overwrite : bool
         Allow replacing existing outputs.
     frame_weights_name, template_envelope_name, plot_name, diagnostics_name : str
-        File names of the frame weight table, the template envelope, the RELION-style
-        plot and the diagnostics.
+        File names of the frame weight table (JSON), the template envelope (a radial
+        curve CSV that ttsim3d applies), the RELION-style plot and the diagnostics.
     save_pieces : bool
         Also save the per-particle correlation pieces (``pieces.pt``; large) so the
         fit can be repeated with other settings.
@@ -265,7 +265,7 @@ class FrameWeightsOutput(BaseModelTeamTomo):
     output_dir: str
     allow_file_overwrite: bool = False
     frame_weights_name: str = "frame_weights.json"
-    template_envelope_name: str = "template_envelope.json"
+    template_envelope_name: str = "template_envelope.csv"
     plot_name: str = "frame_bfactors.png"
     diagnostics_name: str = "frame_weights_diagnostics.json"
     save_pieces: bool = False

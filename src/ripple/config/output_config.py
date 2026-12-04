@@ -54,7 +54,7 @@ class OutputConfig(BaseModelTeamTomo):
           as RIPPLE has always used.
         - ``"default"``: per-frame B-factor weights ``exp(B_f k^2 / 4 + C_f)`` from
           the default curve in cumulative exposure
-          (``torch_fourier_filter.frame_weights.default_frame_bfactors``).
+          (:func:`ripple.core.frame_weight_table.default_frame_bfactors`).
         - a path to a frame weight table (``.json``), such as the one RIPPLE's
           ``estimate_frame_weights`` program writes. It is resampled onto the
           movie's frames by exposure.

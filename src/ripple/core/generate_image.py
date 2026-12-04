@@ -15,7 +15,7 @@ from torch_fourier_rescale import fourier_rescale_2d
 from ripple.core.dose_weighting import frame_weights_module
 
 if TYPE_CHECKING:
-    from torch_fourier_filter.frame_weights import FrameWeightTable
+    from ripple.core.frame_weight_table import FrameWeightTable
 
 DEFAULT_DOSE_WEIGHT_CHUNK_SIZE = 8
 
@@ -174,7 +174,8 @@ def generate_summed_images(
     if dose_weighted and frame_weights is not None:
         fwm = frame_weights_module()
         dose_weighting = fwm.frame_weights_normalization_grid(
-            frame_weights,
+            frame_weights.bfactor,
+            frame_weights.log_scale,
             image_shape=out_shape,
             pixel_size=out_pixel_size,
             rfft=True,
@@ -226,8 +227,8 @@ def generate_summed_images(
             frequency, log_normalization = dose_weighting
             chunk_dft = frame_weights_module().frame_weights_chunk(
                 chunk_dft,
-                frame_start_idx=start,
-                table=frame_weights,
+                bfactor=frame_weights.bfactor[start:end],
+                log_scale=frame_weights.log_scale[start:end],
                 frequency=frequency,
                 log_normalization=log_normalization,
                 in_place=True,
@@ -370,7 +371,8 @@ def _dose_weight_movie_to_image_streaming(
 
     if frame_weights is not None:
         grids = frame_weights_module().frame_weights_normalization_grid(
-            frame_weights,
+            frame_weights.bfactor,
+            frame_weights.log_scale,
             image_shape=frame_shape,
             pixel_size=pixel_size,
             rfft=True,
@@ -402,8 +404,8 @@ def _dose_weight_movie_to_image_streaming(
         if frame_weights is not None:
             chunk_dft = frame_weights_module().frame_weights_chunk(
                 chunk_dft,
-                frame_start_idx=start,
-                table=frame_weights,
+                bfactor=frame_weights.bfactor[start:end],
+                log_scale=frame_weights.log_scale[start:end],
                 frequency=grids[0],
                 log_normalization=grids[1],
             )

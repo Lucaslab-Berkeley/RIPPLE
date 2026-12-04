@@ -20,12 +20,12 @@ import torch
 pytest.importorskip("torch_fourier_filter.frame_weights")
 
 # pylint: disable=wrong-import-position
-from torch_fourier_filter.frame_weights import (
-    FrameWeightTable,
-    TemplateEnvelope,
-)
-
 from ripple.core import frame_weights as fw
+from ripple.core.frame_weight_table import (
+    FrameWeightTable,
+    matched_envelope,
+    read_envelope_csv,
+)
 from ripple.core.particle_pieces import (
     compute_movie_pieces,
     particle_template_filter,
@@ -200,8 +200,10 @@ def test_estimator_recovers_frame_bfactors(synthetic):
     assert table.n_frames == N_FRAMES and table.source == "estimated"
     assert np.allclose(table.bfactor.numpy(), bf)
     assert table.provenance["particles"] == diag["n_particles"]
-    envelope = TemplateEnvelope.from_json(out / "template_envelope.json")
-    assert envelope.correction is None  # PICASSO fits a correction on top
+    k_env, envelope = read_envelope_csv(out / "template_envelope.csv")
+    assert k_env[0] == 0 and envelope[0] == pytest.approx(1.0)
+    expected = matched_envelope(torch.as_tensor(k_env), table).numpy()
+    assert np.allclose(envelope, expected, rtol=1e-6, atol=1e-12)
     info = diag["envelope"]
     assert np.isfinite(info["mean_z_matched"]) and np.isfinite(
         info["mean_z_template_as_is"]

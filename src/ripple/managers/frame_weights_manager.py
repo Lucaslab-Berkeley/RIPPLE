@@ -7,7 +7,7 @@ import os
 import time
 import warnings
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 import mrcfile
 import numpy as np
@@ -25,7 +25,15 @@ from ripple.config.frame_weights_config import (
     TemplateEnvelopeSource,
 )
 from ripple.core import frame_weights as fw
-from ripple.core.dose_weighting import frame_weights_module, gg_frame_weights
+from ripple.core.dose_weighting import gg_frame_weights
+from ripple.core.frame_weight_table import (
+    FrameWeightTable,
+    default_frame_bfactors,
+    envelope_frequencies,
+    frame_exposures,
+    matched_envelope,
+    write_envelope_csv,
+)
 from ripple.core.generate_image import fourier_crop_movie
 from ripple.core.particle_pieces import (
     MoviePieces,
@@ -38,9 +46,6 @@ from ripple.core.particle_pieces import (
 from ripple.utils.data_io import load_tensor_from_path, write_mrc_from_tensor
 
 from .resum_manager import load_deformation_field, prepare_and_correct_movie
-
-if TYPE_CHECKING:
-    from torch_fourier_filter.frame_weights import FrameWeightTable, TemplateEnvelope
 
 DEFAULT_PREPROCESSING_FILTERS: dict[str, Any] = {
     "whitening_filter": {"enabled": True, "do_power_spectrum": True, "max_freq": 1.0}
@@ -371,11 +376,10 @@ class EstimateFrameWeightsManager(BaseModelTeamTomo):
         if any(p.c.shape[1] != nf for p in pieces):
             raise ValueError("every movie must have the same number of frames")
 
-        fwm = frame_weights_module()
         mc = self.movie_config
-        start, end = fwm.frame_exposures(nf, mc.pre_exposure, mc.fluence_per_frame)
+        start, end = frame_exposures(nf, mc.pre_exposure, mc.fluence_per_frame)
         kb = fw.bin_centres(edges, self.output_pixel_size)
-        default_table = fwm.default_frame_bfactors(start, end, mc.voltage)
+        default_table = default_frame_bfactors(start, end, mc.voltage)
         gg = gg_frame_weights(
             torch.as_tensor(kb), nf, mc.pre_exposure, mc.fluence_per_frame, mc.voltage
         ).numpy()
@@ -437,7 +441,7 @@ class EstimateFrameWeightsManager(BaseModelTeamTomo):
             fit.reference_frame,
         )
         micrographs = sorted(set(particles["micrograph_path"].astype(str)))
-        table = fwm.FrameWeightTable(
+        table = FrameWeightTable(
             exposure_start=start,
             exposure_end=end,
             bfactor=fit.bfactor,
@@ -464,14 +468,20 @@ class EstimateFrameWeightsManager(BaseModelTeamTomo):
             },
         )
 
-        # 3. the template envelope: matched to the table, times a fitted correction
-        envelope, env_info = self._envelope(
+        # 3. the template envelope matched to the table
+        env_info, env_provenance = self._envelope(
             table, c, cov_z, sig, kb, movie_index, pieces, null_mean
         )
 
         # 4. outputs
         table.to_json(self.output.path(self.output.frame_weights_name))
-        envelope.to_json(self.output.path(self.output.template_envelope_name))
+        k_env = envelope_frequencies()
+        write_envelope_csv(
+            self.output.path(self.output.template_envelope_name),
+            k_env,
+            matched_envelope(k_env, table),
+            comments=env_provenance,
+        )
         diagnostics = {
             "frames": nf,
             "pixel_size": self.output_pixel_size,
@@ -559,11 +569,10 @@ class EstimateFrameWeightsManager(BaseModelTeamTomo):
         est = self.estimation
         if est.prior is None:
             return None
-        fwm = frame_weights_module()
         if est.prior == "default":
-            table = fwm.default_frame_bfactors(start, end, self.movie_config.voltage)
+            table = default_frame_bfactors(start, end, self.movie_config.voltage)
         else:
-            table = fwm.FrameWeightTable.from_json(est.prior).resample(start, end)
+            table = FrameWeightTable.from_json(est.prior).resample(start, end)
         return fw.BFactorPrior(
             bfactor=table.bfactor.numpy(),
             log_scale=table.log_scale.numpy(),
@@ -582,8 +591,11 @@ class EstimateFrameWeightsManager(BaseModelTeamTomo):
         movie_index: np.ndarray,
         pieces: list[MoviePieces],
         null_mean: torch.Tensor | None = None,
-    ) -> tuple[TemplateEnvelope, dict[str, Any]]:
-        """The matched envelope and the particles' predicted z (class docstring)."""
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The particles' predicted z with the matched envelope (class docstring).
+
+        Returns the diagnostics and the provenance for the envelope file.
+        """
         del sig
         weights = normalised_table_weights(table, kb)
         # whitening of the re-weighted sum relative to the frames' (plain sum's)
@@ -597,8 +609,7 @@ class EstimateFrameWeightsManager(BaseModelTeamTomo):
                 p_w > 0, p_ref / np.maximum(p_w, 1e-300), 1.0
             )
         coeffs = fw.sum_coefficients(c, cov, weights, u2, null_mean=null_mean)
-        fwm = frame_weights_module()
-        matched = fwm.matched_envelope(torch.as_tensor(kb), table).numpy()
+        matched = matched_envelope(torch.as_tensor(kb), table).numpy()
         current = self.template_envelope.curve(kb)
         base = matched / np.where(current > 0, current, 1.0)
         info: dict[str, Any] = {
@@ -609,20 +620,17 @@ class EstimateFrameWeightsManager(BaseModelTeamTomo):
             "mean_z_template_as_is": float(coeffs.z(np.ones_like(kb)).mean()),
             "mean_z_matched": float(coeffs.z(base).mean()),
         }
-        envelope = fwm.TemplateEnvelope(
-            frame_weights=table,
-            correction=None,
-            provenance={
-                "program": "RIPPLE estimate_frame_weights",
-                "template": os.path.abspath(self.template_path),
-                "template_envelope_before": self.template_envelope.model_dump(),
-                "particles": int(c.shape[0]),
-                "mean_z": {
-                    k: info[k] for k in ("mean_z_template_as_is", "mean_z_matched")
-                },
-            },
-        )
-        return envelope, info
+        provenance = {
+            "program": "RIPPLE estimate_frame_weights",
+            "frame_weights": os.path.abspath(
+                self.output.path(self.output.frame_weights_name)
+            ),
+            "template": os.path.abspath(self.template_path),
+            "template_envelope_before": self.template_envelope.model_dump(),
+            "particles": int(c.shape[0]),
+            "mean_z": {k: info[k] for k in ("mean_z_template_as_is", "mean_z_matched")},
+        }
+        return info, provenance
 
 
 def _micrograph_corr(plain_sum: torch.Tensor, micrograph_path: str) -> float | None:

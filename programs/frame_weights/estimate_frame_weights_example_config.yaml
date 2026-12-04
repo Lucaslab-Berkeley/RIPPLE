@@ -9,7 +9,7 @@
 #
 # Then re-sum with the table (programs/align_movie/run_resum.py, dose_weighting:
 # <output_dir>/frame_weights.json) and rebuild the template with
-# <output_dir>/template_envelope.json (ttsim3d matched dose filter or ttsim3d-refilter).
+# <output_dir>/template_envelope.csv (a radial curve ttsim3d applies, or ttsim3d-refilter).
 
 computational_config:
   gpu_id: 0
@@ -43,7 +43,7 @@ movies:
 particles_path: ../../example/output/panther_export_particles.csv   # Leopard-EM particle stack CSV
 template_path: ../../example/templates/60S_bscale0.5.mrc            # the template the particles were found with
 template_envelope:                 # the envelope that template already carries
-  kind: ttsim3d                    # none (no dose filter) | ttsim3d (G&G cumulative filter) | file (a TemplateEnvelope JSON)
+  kind: ttsim3d                    # none (no dose filter) | ttsim3d (G&G cumulative filter) | file (a template envelope CSV)
   dose_start: 0.0
   dose_end: 50.0
   modify_signal: rel_diff          # None | sqrt | rel_diff

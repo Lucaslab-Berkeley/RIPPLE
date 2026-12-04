@@ -15,17 +15,17 @@ from torch_fourier_filter.dose_weight import (
     dose_weight_movie,
     dose_weight_normalization_grid,
 )
-from torch_fourier_filter.frame_weights import (
-    FrameWeightTable,
-    default_frame_bfactors,
-    frame_exposures,
-)
 
 from ripple.config import MovieConfig, OutputConfig
 from ripple.core.dose_weighting import (
     gg_frame_weights,
     movie_frame_weight_table,
     validate_dose_weighting,
+)
+from ripple.core.frame_weight_table import (
+    FrameWeightTable,
+    default_frame_bfactors,
+    frame_exposures,
 )
 from ripple.core.generate_image import (
     dose_weight_memory_efficient,
@@ -192,7 +192,13 @@ class TestSums:
             frame_weights=table,
         )
         movie_dft = torch.fft.rfft2(movie, dim=(-2, -1))
-        weighted = dose_weight_movie(movie_dft, (H, W), pixel_size, frame_weights=table)
+        weighted = dose_weight_movie(
+            movie_dft,
+            (H, W),
+            pixel_size,
+            frame_bfactors=table.bfactor,
+            frame_log_scales=table.log_scale,
+        )
         expected = torch.fft.irfft2(weighted.sum(0), s=(H, W), dim=(-2, -1))
         assert torch.allclose(result, expected, atol=1e-5)
         # and it differs from G&G

@@ -24,9 +24,11 @@ Outputs (in ``output.output_dir``):
 * ``frame_weights.json``: the frame weight table, for ``dose_weighting:`` in the align
   and resum configs (``programs/align_movie/run_resum.py`` re-sums without
   re-aligning);
-* ``template_envelope.json``: the template envelope matched to the table (for
-  ttsim3d's matched dose filter, or ``ttsim3d-refilter`` of a map simulated without
-  a dose filter); a smooth correction on top of it is fitted by PICASSO;
+* ``template_envelope.csv``: the template envelope matched to the table, as a
+  radial curve (frequency in 1/A, envelope) that ttsim3d applies to a simulated
+  template (or ``ttsim3d-refilter`` to a map simulated without a dose filter); a
+  smooth correction on top of it is fitted by PICASSO. For the default curve, or
+  another dose range, write one with ``run_write_template_envelope.py``;
 * ``frame_bfactors.png``: RELION-style plot of B and scale per frame (needs
   matplotlib);
 * ``frame_weights_diagnostics.json`` and ``frame_signal.npz``: the fit's inputs and
