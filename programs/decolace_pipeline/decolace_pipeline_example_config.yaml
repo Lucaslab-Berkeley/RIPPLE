@@ -42,12 +42,16 @@ output_config:
   rendered_movie_output_path: null                                    # (optional)  Path to save pre-processed & rendered movie, in MRC format. If null, not saved.
   motion_corrected_movie_output_path: null                            # (optional)  Path to save motion corrected movie (aligned, but not summed frames), in MRC format. If null, not saved.
   loss_trajectories_output_path: null                                 # (optional)  Path to save loss trajectories during optimization, in .csv format. If null, not saved.
+  loss_mask_output_path: null                                         # (optional)  Path to save the shrunk loss mask (.mrc) at the sum's pixel size: the 2DTM search mask (Panther-EM mask, Leopard-EM search_mask_path). Written only when a loss mask is used.
 
 # --- Parameters for alignment optimization stage ----
 alignment_config:
   deformation_field_resolution: [54, 4, 4]  # (required)                          Resolution of deformation field as (nt, nh, nw).
   deformation_field_path: null              # (optional)                          Path to initial deformation field file (.csv or .hdf5). If null, deformation field initialized to zero.
   use_xc_prepass: true                      # (optional, default true)            Whether to run a fast cross-correlation pre-pass to estimate global per-frame shifts before gradient optimization.
+  use_mask_in_loss: true                    # (optional, default false)           Also use the estimated beam mask as the alignment loss mask, so the fill outside the beam and the beam edge do not pin the motion. The noise fill still goes into the sum.
+  loss_mask_erosion_percent: 10.0           # (optional, default 10)              Shrink the beam mask, for the motion fit only, by this percentage of its radius (= of its diameter), past the dark static beam edge; or "auto" to measure the edge from the frame sum per direction. The sum keeps the whole beam. See docs/alignment_loss_mask.md.
+  loss_mask_min_patch_weight: 0.5           # (optional, default 0.5)             Drop patches whose mean loss-mask weight is below this.
 
   max_iterations: 100                       # (required, default 100)             Maximum number of iterations for optimization
   patch_shape: [1024, 1024]                 # (default [1024, 1024])              Shape of extracted movie patches in pixels (height, width)
