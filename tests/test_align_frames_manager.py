@@ -20,6 +20,7 @@ from ripple.config import (
     MovieConfig,
     OutputConfig,
 )
+from ripple.managers import ResumManager
 from ripple.managers import align_frames_manager as afm_module
 from ripple.managers.align_frames_manager import AlignFramesManager
 
@@ -283,6 +284,17 @@ class TestSetupEstimationKwargs:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def no_field_rebuild(monkeypatch):
+    """Pass the mocked backend's sentinel fields through the rebuild untouched.
+
+    The rebuild between frame times is tested with real fields in
+    ``TestFieldBetweenFrames`` and ``tests/test_frame_times.py``.
+    """
+    monkeypatch.setattr(afm_module, "rebuild_between_frames", lambda field, n: field)
+
+
+@pytest.mark.usefixtures("no_field_rebuild")
 class TestEstimateMotion:
     """Tests for AlignFramesManager.estimate_motion, with the backend mocked out."""
 
@@ -396,6 +408,7 @@ class TestEstimateMotion:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("no_field_rebuild")
 class TestCorrectAndSave:
     """Tests for AlignFramesManager.correct_and_save, with the backend mocked out."""
 
@@ -436,7 +449,10 @@ class TestCorrectAndSave:
 
         assert len(save_results_calls) == 1
         args, kwargs = save_results_calls[0]
-        assert kwargs == {"device": manager.computational_config.gpu_device}
+        assert kwargs == {
+            "device": manager.computational_config.gpu_device,
+            "field_n_frames": N_FRAMES,
+        }
         assert args[0] is manager.output_config
         assert args[1] is manager.movie_config
         assert args[2] == "CORRECTED_MOVIE"
@@ -488,3 +504,120 @@ class TestOutputChecks:
         result = manager.prepare_movie()
         assert result.shape == (N_FRAMES, HEIGHT, WIDTH)
         assert (tmp_path / "out").is_dir()
+
+
+# ---------------------------------------------------------------------------
+# Fields valid between frame times, and sums at a finer EER grouping
+# ---------------------------------------------------------------------------
+
+
+class TestFieldBetweenFrames:
+    """The returned and saved field is valid at any time, not only at frame times."""
+
+    def test_estimate_motion_returns_a_field_with_local_motion_between_frames(
+        self, manager, monkeypatch, frame_time_field
+    ):
+        case = frame_time_field(n_frames=N_FRAMES)
+        monkeypatch.setattr(afm_module, "estimate_global_motion", lambda **kw: None)
+        monkeypatch.setattr(
+            afm_module,
+            "estimate_local_motion",
+            lambda **kw: (case.field, "TRAJECTORY"),
+        )
+        field, trajectory = manager.estimate_motion(
+            torch.randn(N_FRAMES, HEIGHT, WIDTH)
+        )
+
+        assert trajectory == "TRAJECTORY"
+        assert field.resolution == (N_FRAMES, 3, 3)
+        midpoints = torch.arange(N_FRAMES - 1) + 0.5
+        got = torch.stack(
+            [field.evaluate_at_t(float(u) / (N_FRAMES - 1), (3, 3)) for u in midpoints],
+            dim=1,
+        )
+        torch.testing.assert_close(got, case.motion(midpoints), atol=1e-3, rtol=0)
+
+    def test_saved_field_is_rebuilt_and_records_its_frames(
+        self, manager, tmp_path, frame_time_field
+    ):
+        case = frame_time_field(n_frames=N_FRAMES)
+        path = tmp_path / "field.h5"
+        manager.output_config.deformation_field_output_path = str(path)
+        manager.correct_and_save(
+            torch.randn(N_FRAMES, HEIGHT, WIDTH), case.field, "TRAJECTORY"
+        )
+        saved = afm_module.DeformationField.from_hdf5(path)
+        assert saved.resolution == (N_FRAMES, 3, 3)
+        assert afm_module.manager_utils.saved_field_n_frames(path) == N_FRAMES
+
+    def test_rebuilt_bspline_field_saved_as_csv_warns(
+        self, manager, tmp_path, frame_time_field
+    ):
+        field = frame_time_field(n_frames=N_FRAMES).field
+        bspline = afm_module.DeformationField(field.data, grid_type="bspline")
+        manager.output_config.deformation_field_output_path = str(tmp_path / "f.csv")
+        with pytest.warns(UserWarning, match="grid_type 'catmull_rom'"):
+            manager.correct_and_save(
+                torch.randn(N_FRAMES, HEIGHT, WIDTH), bspline, "TRAJECTORY"
+            )
+
+
+# 26 EER frames of 0.25 e-/A^2: aligned at 6 per frame (4 frames), summed at 4 per
+# frame (6 frames)
+N_EER, EER_DOSE = 26, 0.25
+
+
+def _read_mrc(path) -> torch.Tensor:
+    with mrcfile.open(str(path)) as mrc:
+        return torch.as_tensor(mrc.data.copy())
+
+
+def test_run_writes_finer_sums_that_resum_reproduces(
+    tmp_path, fake_eer, frame_time_field
+):
+    fake = fake_eer(np.random.default_rng(1).poisson(0.4, (N_EER, HEIGHT, WIDTH)))
+    movie_config = MovieConfig(
+        movie_path="movie.eer",
+        pixel_size=1.0,
+        fluence=N_EER * EER_DOSE,
+        fluence_per_frame=6 * EER_DOSE,
+    )
+    n_align = N_EER // 6
+    case = frame_time_field(n_frames=n_align, spatial_shape=(2, 2))
+    manager = AlignFramesManager(
+        computational_config=ComputationalConfig(gpu_id="cpu"),
+        movie_config=movie_config,
+        output_config=OutputConfig(
+            dw_sum_output_path=str(tmp_path / "dw_sum.mrc"),
+            motion_corrected_movie_output_path=str(tmp_path / "corrected.mrc"),
+            rendered_movie_output_path=str(tmp_path / "rendered.mrc"),
+            deformation_field_output_path=str(tmp_path / "field.h5"),
+            output_eer_grouping=4,
+        ),
+        alignment_config=AlignFramesConfig(
+            deformation_field_resolution=case.field.resolution
+        ),
+    )
+    prepared = manager.prepare_movie()
+    assert prepared.shape[0] == n_align
+    manager.correct_and_save(prepared, case.field, None)
+
+    # sums and corrected movie at 4 EER frames per frame, the field and the
+    # rendered movie at the alignment's frames
+    assert fake.render_calls == pytest.approx([6 * EER_DOSE, 4 * EER_DOSE])
+    assert _read_mrc(tmp_path / "corrected.mrc").shape[0] == N_EER // 4
+    assert _read_mrc(tmp_path / "rendered.mrc").shape[0] == n_align
+    field_path = tmp_path / "field.h5"
+    assert afm_module.DeformationField.from_hdf5(field_path).resolution[0] == n_align
+
+    ResumManager(
+        computational_config=ComputationalConfig(gpu_id="cpu"),
+        movie_config=movie_config,
+        deformation_field_path=str(field_path),
+        output_config=OutputConfig(
+            dw_sum_output_path=str(tmp_path / "resum.mrc"), output_eer_grouping=4
+        ),
+    ).run()
+    assert torch.equal(
+        _read_mrc(tmp_path / "resum.mrc"), _read_mrc(tmp_path / "dw_sum.mrc")
+    )

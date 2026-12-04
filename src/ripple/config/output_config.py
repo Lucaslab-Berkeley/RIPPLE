@@ -3,7 +3,7 @@
 import os
 from typing import Self
 
-from pydantic import field_validator, model_validator
+from pydantic import PositiveInt, field_validator, model_validator
 from teamtomo_basemodel import BaseModelTeamTomo
 
 from ripple.core.dose_weighting import validate_dose_weighting
@@ -61,6 +61,20 @@ class OutputConfig(BaseModelTeamTomo):
 
         Every option normalises the weights at each frequency by
         ``sqrt(sum_f w_f^2)``.
+    output_eer_grouping : int | None
+        EER movies only: EER frames per frame of the movie the sums
+        (``dw_sum_output_path``, ``non_dw_sum_output_path``) and the motion-corrected
+        movie are made from. None (default) uses the alignment's frames
+        (``movie_config.fluence_per_frame``). A finer grouping than the alignment's
+        (e.g. 10 EER frames per frame where the alignment used 36) blurs less motion
+        within each frame. The movie is rendered again at this grouping and each
+        frame is corrected with the deformation field at that frame's centre in
+        time (see :mod:`ripple.core.frame_times`); its dose weights use that frame's
+        exposure, ``output_eer_grouping * fluence / n_eer_frames``. The rendered
+        (unaligned) movie and the deformation field stay at the alignment's frames.
+        In an alignment run the finer movie is prepared and corrected while the
+        alignment's movie is still held, on ``movie_storage_device``
+        (``keep_movie_on_cpu`` keeps them in CPU RAM).
     """
 
     allow_file_overwrite: bool = True
@@ -71,6 +85,7 @@ class OutputConfig(BaseModelTeamTomo):
     non_dw_sum_output_path: str | None = None
     loss_trajectories_output_path: str | None = None
     dose_weighting: str = "gg"
+    output_eer_grouping: PositiveInt | None = None
 
     @field_validator("dose_weighting")  # type: ignore[misc]
     @classmethod

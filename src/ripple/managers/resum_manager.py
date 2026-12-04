@@ -1,102 +1,19 @@
 """Manager for re-summing a movie from its saved deformation field."""
 
-# prepare_and_correct_movie repeats the preparation call of manager_utils on purpose
-# pylint: disable=duplicate-code
-
-from pathlib import Path
 from typing import ClassVar, Literal, Self
 
 import torch
 from pydantic import ConfigDict, model_validator
 from teamtomo_basemodel import BaseModelTeamTomo
-from torch_motion_correction import DeformationField, correct_motion
+from torch_motion_correction import DeformationField
 
 from ripple.config import ComputationalConfig, MovieConfig, OutputConfig
+from ripple.core.frame_times import retime_field
 
 from . import manager_utils
+from .manager_utils import load_deformation_field, prepare_and_correct_movie
 
-
-def load_deformation_field(
-    path: str | Path, grid_type: Literal["catmull_rom", "bspline"] = "catmull_rom"
-) -> DeformationField:
-    """Load a deformation field saved by an alignment run (.csv, .h5 or .hdf5).
-
-    Parameters
-    ----------
-    path : str | Path
-        The field's file. HDF5 files carry their grid type; CSV files do not.
-    grid_type : Literal["catmull_rom", "bspline"]
-        Grid type of a CSV field: the ``grid_type`` the alignment used.
-
-    Returns
-    -------
-    DeformationField
-        The field.
-    """
-    path = Path(path)
-    if path.suffix in (".h5", ".hdf5"):
-        return DeformationField.from_hdf5(path)
-    return DeformationField.from_csv(path, grid_type=grid_type)
-
-
-# pylint: disable=too-many-arguments,too-many-positional-arguments
-def prepare_and_correct_movie(
-    computational_config: ComputationalConfig,
-    movie_config: MovieConfig,
-    deformation_field: DeformationField,
-    skip_movie_preparation: bool = False,
-    movie: torch.Tensor | None = None,
-) -> torch.Tensor:
-    """Prepare a movie as an alignment run does, then warp it with a saved field.
-
-    Parameters
-    ----------
-    computational_config : ComputationalConfig
-        Device for the compute; ``keep_movie_on_cpu`` keeps the prepared and
-        corrected movies in CPU RAM and streams frames to the GPU, so
-        super-resolution movies fit.
-    movie_config : MovieConfig
-        The movie and its preparation (gain, dark, mask, crop), as in the alignment
-        run that estimated `deformation_field`.
-    deformation_field : DeformationField
-        The field the alignment run saved.
-    skip_movie_preparation : bool
-        As ``alignment_config.skip_movie_preparation`` in the alignment run: only
-        cast the movie to float32.
-    movie : torch.Tensor | None
-        The raw movie, if already loaded. If None, read from ``movie_config``.
-
-    Returns
-    -------
-    torch.Tensor
-        The motion-corrected movie ``(n_frames, h, w)`` at ``movie_config.pixel_size``
-        (not Fourier-cropped), on ``computational_config.movie_storage_device``.
-    """
-    device = computational_config.gpu_device
-    movie, gain_map, dark_map, mask = manager_utils.load_missing_tensors(
-        computational_config, movie_config, movie
-    )
-    if skip_movie_preparation:
-        prepared = movie.to(
-            device=computational_config.movie_storage_device, dtype=torch.float32
-        )
-    else:
-        prepared = movie_config.prepare(
-            movie,
-            gain_map,
-            dark_map,
-            mask=mask,
-            device=device,
-            storage_device=computational_config.movie_storage_device,
-        )
-    del movie
-    with torch.no_grad():
-        return correct_motion(  # type: ignore[no-any-return, unused-ignore]
-            image=prepared,
-            deformation_field=deformation_field,
-            pixel_spacing=movie_config.pixel_size,
-            device=device,
-        )
+__all__ = ["ResumManager", "load_deformation_field", "prepare_and_correct_movie"]
 
 
 class ResumManager(BaseModelTeamTomo):
@@ -107,6 +24,14 @@ class ResumManager(BaseModelTeamTomo):
     with ``output_config.dose_weighting`` (``gg``, ``default`` or a frame weight
     table). With ``gg`` and the alignment run's settings, the dose-weighted sum
     reproduces that run's ``dw_sum`` (up to the precision the field was saved at).
+
+    ``movie_config`` must render the alignment's frames (its ``fluence_per_frame``):
+    the field's times refer to them. To sum an EER movie at another grouping, set
+    ``output_config.output_eer_grouping``; the field is then re-timed to the new
+    frames' centres (:func:`~ripple.core.frame_times.retime_field`), which also works
+    for fields saved before alignment runs rebuilt them between frame times. An HDF5
+    field written by RIPPLE records its frame count, and a movie with other frames
+    is refused.
 
     Attributes
     ----------
@@ -124,7 +49,9 @@ class ResumManager(BaseModelTeamTomo):
     deformation_field_path : str
         The field saved by the alignment run (.csv, .h5 or .hdf5).
     grid_type : Literal["catmull_rom", "bspline"]
-        The alignment run's ``grid_type`` (CSV fields do not record it).
+        Grid type of a CSV field, which does not record it: the alignment run's
+        ``grid_type``, or ``catmull_rom`` if that run rebuilt its field (it then
+        warns).
     skip_movie_preparation : bool
         The alignment run's ``skip_movie_preparation``.
     """
@@ -163,26 +90,63 @@ class ResumManager(BaseModelTeamTomo):
         """The saved deformation field."""
         return load_deformation_field(self.deformation_field_path, self.grid_type)
 
+    def _check_field_frames(self, n_alignment_frames: int) -> None:
+        """Refuse a movie whose alignment frames differ from the field's record."""
+        n_field = manager_utils.saved_field_n_frames(self.deformation_field_path)
+        if n_field is not None and n_field != n_alignment_frames:
+            raise ValueError(
+                f"{self.deformation_field_path} was estimated on {n_field} frames, "
+                f"but movie_config renders {n_alignment_frames}. Set movie_config "
+                "as in the alignment run; to sum at another grouping, set "
+                "output_config.output_eer_grouping."
+            )
+
+    def output_movie_config(self) -> MovieConfig:
+        """The movie config the outputs are rendered with (frames and exposure)."""
+        frames = manager_utils.output_frames(self.movie_config, self.output_config)
+        return self.movie_config if frames is None else frames.movie_config
+
     def corrected_movie(self, movie: torch.Tensor | None = None) -> torch.Tensor:
         """Prepare the movie and warp it with the saved field.
 
         Parameters
         ----------
         movie : torch.Tensor | None
-            The raw movie, if already loaded.
+            The raw movie, if already loaded: at the alignment's frames, or at
+            ``output_config.output_eer_grouping`` if that is set.
 
         Returns
         -------
         torch.Tensor
-            The motion-corrected movie at the movie's own pixel size.
+            The motion-corrected movie at the movie's own pixel size, at the output
+            frames (:meth:`output_movie_config`).
         """
-        return prepare_and_correct_movie(
+        return self._correct(movie)[0]
+
+    def _correct(
+        self, movie: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, MovieConfig]:
+        """:meth:`corrected_movie`, and the movie config of its frames."""
+        frames = manager_utils.output_frames(self.movie_config, self.output_config)
+        if frames is None:
+            if movie is None:
+                movie = self.movie_config.movie
+            self._check_field_frames(movie.shape[0])
+            movie_config, field = self.movie_config, self.deformation_field
+        else:
+            self._check_field_frames(frames.n_alignment_frames)
+            movie_config = frames.movie_config
+            field = retime_field(
+                self.deformation_field, frames.n_alignment_frames, frames.positions
+            )
+        corrected = prepare_and_correct_movie(
             self.computational_config,
-            self.movie_config,
-            self.deformation_field,
+            movie_config,
+            field,
             self.skip_movie_preparation,
             movie=movie,
         )
+        return corrected, movie_config
 
     def run(self, movie: torch.Tensor | None = None) -> None:
         """Write the configured sums (and movies) from the saved field.
@@ -190,13 +154,14 @@ class ResumManager(BaseModelTeamTomo):
         Parameters
         ----------
         movie : torch.Tensor | None
-            The raw movie, if already loaded. If None, read from ``movie_config``.
+            The raw movie, if already loaded (see :meth:`corrected_movie`). If None,
+            read from ``movie_config``.
         """
         self.output_config.check_output_paths()
-        corrected = self.corrected_movie(movie)
+        corrected, movie_config = self._correct(movie)
         manager_utils.save_results(
             self.output_config,
-            self.movie_config,
+            movie_config,
             corrected,
             self.deformation_field,
             corrected,

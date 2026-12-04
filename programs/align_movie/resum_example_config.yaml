@@ -10,6 +10,10 @@
 #
 # With --movie-dir, file names below are prefixed with each movie's stem, as in
 # run_align_movies.py (def_field.csv -> <stem>_def_field.csv).
+#
+# Keep movie_config's fluence_per_frame as in the alignment run: the field's times
+# refer to its frames. To sum at another EER grouping, set
+# output_config.output_eer_grouping instead.
 
 computational_config:
   gpu_id: 0                 # Integer (0), "cuda:0", or "cpu".
@@ -32,7 +36,7 @@ movie_config:
   eer_render_chunk_size: 9
 
 deformation_field_path: ../../example/output/def_field.csv  # (required) The field the alignment run saved (.csv, .h5 or .hdf5).
-grid_type: catmull_rom                                       # (optional, default catmull_rom) The alignment run's grid_type; CSV fields do not record it.
+grid_type: catmull_rom                                       # (optional, default catmull_rom) The grid type of a CSV field, which does not record it: the alignment run's grid_type (catmull_rom if that run rebuilt its field and warned).
 skip_movie_preparation: false                                # (optional, default false) The alignment run's skip_movie_preparation.
 
 # --- Outputs ---
@@ -42,3 +46,4 @@ output_config:
   dw_sum_output_path: ../../example/output/fw_sum.mrc        # Re-weighted sum, at pixel_size * super_resolution_factor.
   non_dw_sum_output_path: null                               # (optional) Plain sum.
   motion_corrected_movie_output_path: null                   # (optional) The aligned frames, at pixel_size (input to estimate_frame_weights' aligned_movie_path).
+  output_eer_grouping: null                                  # (optional) EER movies only: EER frames per frame of the sums, e.g. 10 for frames finer than the alignment's. null uses the alignment's frames.

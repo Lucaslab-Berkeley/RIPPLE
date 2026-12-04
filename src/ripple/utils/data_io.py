@@ -69,6 +69,39 @@ def render_eer_to_tensor(
     return _array_to_tensor(movie_data)
 
 
+def eer_frames_per_frame(
+    n_eer_frames: int, fluence_per_frame: float, total_fluence: float
+) -> int:
+    """EER frames per rendered frame, as :func:`render_eer_to_tensor` groups them.
+
+    ``eerfile.render`` takes the exposure per EER frame as ``total_fluence /
+    n_eer_frames`` and groups ``round(fluence_per_frame / that)`` EER frames into
+    each output frame; a final partial group is dropped.
+
+    Parameters
+    ----------
+    n_eer_frames : int
+        Number of EER frames in the file.
+    fluence_per_frame : float
+        Exposure per rendered frame, in e-/A^2 (as ``MovieConfig.fluence_per_frame``).
+    total_fluence : float
+        Total exposure of the EER file, in e-/A^2 (as ``MovieConfig.fluence``).
+
+    Returns
+    -------
+    int
+        EER frames per rendered frame (at least 1).
+    """
+    dose_per_eer_frame = total_fluence / n_eer_frames
+    return max(1, round(fluence_per_frame / dose_per_eer_frame))
+
+
+def count_eer_frames(eer_path: str | os.PathLike | Path) -> int:
+    """Number of EER frames (TIFF pages) in an EER file."""
+    with TiffFile(eer_path) as tiff:
+        return len(tiff.pages)
+
+
 def sum_movie_frames(
     movie_path: str | os.PathLike | Path,
     chunk_size: int = DEFAULT_FRAME_SUM_CHUNK_SIZE,
@@ -156,8 +189,9 @@ def _sum_eer_frames(
         n_summed = n_eer_frames
         if fluence_per_frame and total_fluence:
             # As eerfile.render: whole groups of EER frames make output frames
-            dose_per_eer_frame = total_fluence / n_eer_frames
-            per_output_frame = max(1, round(fluence_per_frame / dose_per_eer_frame))
+            per_output_frame = eer_frames_per_frame(
+                n_eer_frames, fluence_per_frame, total_fluence
+            )
             n_summed = (n_eer_frames // per_output_frame) * per_output_frame
         frame_sum = None
         for start in range(0, n_summed, chunk_size):

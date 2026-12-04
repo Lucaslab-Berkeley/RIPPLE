@@ -37,12 +37,15 @@ output_config:
   motion_corrected_movie_output_path: null                            # (optional)  Path to save motion corrected movie (aligned, but not summed frames), in MRC format. If null, not saved.
   loss_trajectories_output_path: null                                 # (optional)  Path to save loss trajectories during optimization, in .csv format. If null, not saved.
   dose_weighting: gg                                                  # (optional, default gg)  Frame weights of the dose-weighted sum: "gg" (Grant & Grigorieff 2015), "default" (per-frame B-factors from the default exposure curve), or a path to a frame weight table (.json) from estimate_frame_weights.
+  output_eer_grouping: null                                           # (optional, default null)  EER movies only: EER frames per frame of the sums and motion-corrected movie, e.g. 10. null uses the alignment's frames (fluence_per_frame). Finer frames blur less motion; each is corrected with the deformation field at its centre in time.
 
 
 # --- Parameters for alignment optimization stage ----
 alignment_config:
   # nt = number of frames, nh x nw = spatial control point grid
-  # Example: [54, 4, 4] for 54 frames with a 4x4 spatial grid
+  # Example: [54, 4, 4] for 54 frames with a 4x4 spatial grid. The motion is only
+  # fitted at the frame times, so nt above the number of frames adds nothing: such a
+  # field is rebuilt with one time knot per frame before it is saved.
   deformation_field_resolution: [54, 4, 4]  # (required)                          Resolution of deformation field as (nt, nh, nw).
   deformation_field_path: null              # (optional)                          Path to initial deformation field file (.csv or .hdf5). If null, deformation field initialized to zero.
   use_xc_prepass: true                      # (optional, default true)            Whether to run a fast cross-correlation pre-pass to estimate global per-frame shifts before gradient optimization. The XC shifts seed the initial deformation field. NOTE: Not compatible with 'deformation_field_path' initialization.
