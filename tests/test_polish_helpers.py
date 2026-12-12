@@ -1,29 +1,48 @@
 """Tests for helpers the particle-polishing code relies on."""
 
+import importlib
 import subprocess
 import sys
 from types import SimpleNamespace
 
 import pytest
 import torch
-from torch_cubic_spline_grids import CubicCatmullRomGrid3d
-from torch_motion_correction import correct_motion_two_grids
+from torch_cubic_spline_grids import CubicBSplineGrid3d, CubicCatmullRomGrid3d
+from torch_motion_correction import DeformationField, correct_motion_two_grids
 
+from ripple.core.core_polish_particles import (
+    _base_two_grid_field,
+    _new_two_grid_field,
+)
 from ripple.core.core_utils import _make_differentiable_refine_manager
 
+# The module, not the function of the same name that ripple.core exports
+polish_module = importlib.import_module("ripple.core.core_polish_particles")
 
-def test_two_grid_correction_keeps_the_spline_grids_gradient():
-    """Polishing passes its spline grids straight to the two-grid correction."""
+
+@pytest.mark.parametrize(
+    ("base_grid_class", "grid_type"),
+    [(CubicCatmullRomGrid3d, "catmull_rom"), (CubicBSplineGrid3d, "bspline")],
+)
+def test_two_grid_correction_trains_the_new_field(base_grid_class, grid_type):
+    """Polishing's two-grid correction sends gradients to the new field only.
+
+    Holds for the installed torch-motion-correction, whichever version: 0.6.0 (whose
+    DeformationField.to builds a new field) and later ones (which read grid_type).
+    """
     image = torch.randn(4, 32, 24)
-    base = CubicCatmullRomGrid3d.from_grid_data(torch.randn(2, 3, 2, 2))
-    new = CubicCatmullRomGrid3d(resolution=(3, 2, 2), n_channels=2)
+    base_grid = base_grid_class.from_grid_data(torch.randn(2, 3, 2, 2))
+    new = _new_two_grid_field((3, 2, 2), "cpu")
     with torch.no_grad():
-        new._data.normal_(0, 0.5)  # pylint: disable=protected-access
+        for parameter in new.parameters():
+            parameter.normal_(0, 0.5)
+    optimizer = torch.optim.Adam(new.parameters(), lr=0.1)
+    before = new.data.clone()
 
     corrected = correct_motion_two_grids(
         image=image,
         new_deformation_field=new,
-        base_deformation_field=base,
+        base_deformation_field=_base_two_grid_field(base_grid, grid_type),
         pixel_spacing=1.0,
     )
     corrected.square().sum().backward()
@@ -31,7 +50,28 @@ def test_two_grid_correction_keeps_the_spline_grids_gradient():
     assert corrected.shape == image.shape
     grads = [p.grad for p in new.parameters()]
     assert grads and all(g is not None and g.abs().sum() > 0 for g in grads)
-    assert all(p.grad is None for p in base.parameters())
+    assert all(p.grad is None for p in base_grid.parameters())
+    optimizer.step()
+    assert not torch.equal(new.data, before)  # .data follows the optimised values
+
+
+def test_new_two_grid_field_starts_at_zero():
+    new = _new_two_grid_field((3, 2, 4), "cpu")
+    assert tuple(new.data.shape) == (2, 3, 2, 4)
+    assert float(new.data.abs().max()) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("keeps", "expected"), [(True, DeformationField), (False, CubicCatmullRomGrid3d)]
+)
+def test_new_two_grid_field_type_follows_deformation_field_to(
+    monkeypatch, keeps, expected
+):
+    """A DeformationField where its .to keeps the field; the bare grid with 0.6.0."""
+    monkeypatch.setattr(
+        polish_module, "_deformation_field_to_keeps_the_field", lambda: keeps
+    )
+    assert isinstance(_new_two_grid_field((3, 2, 2), "cpu"), expected)
 
 
 def test_refine_manager_disables_its_movie_config(monkeypatch):
