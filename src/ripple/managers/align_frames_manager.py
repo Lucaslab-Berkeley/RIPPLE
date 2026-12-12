@@ -24,7 +24,7 @@ from ripple.config import (
 from ripple.core.crop_bounds import CropBounds, crop_movie
 from ripple.core.loss_mask import auto_loss_mask_weights, loss_mask_weights
 from ripple.managers import manager_utils
-from ripple.utils.data_io import load_tensor_from_path, write_mrc_from_tensor
+from ripple.utils.data_io import load_mask_for_movie, write_mrc_from_tensor
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +130,9 @@ class AlignFramesManager(BaseModelTeamTomo):
             return None
         movie_mask = mask if mask is not None else self.movie_config.mask
         if cfg.loss_mask_path is not None:
-            source = load_tensor_from_path(cfg.loss_mask_path, expected_ndim=2)
+            source = load_mask_for_movie(
+                cfg.loss_mask_path, self.movie_config.movie_path
+            )
         elif movie_mask is not None:
             source = movie_mask
         else:

@@ -122,10 +122,14 @@ unshrunk beam mask cost about 1 %, because it keeps the edge inside the noise.
 
 ## Notes
 
-- **Mask frame.** The loss mask must be in the frame of the movie as RIPPLE reads it.
-  TIFF movies are read with the Y axis flipped, as IMOD, MotionCor2 and RELION do,
-  so a mask made from the raw TIFF must be flipped up–down. It is cropped together
-  with the movie when crop bounds are used.
+- **Mask frame.** A `loss_mask_path` mask, like `movie_config.mask_path`, is in the
+  movie file's own pixel order: cut from the movie's array as mrcfile or tifffile
+  reads it, in any format. RIPPLE gives it the movie's read flip (TIFF movies are
+  read with the Y axis flipped, as IMOD, MotionCor2 and RELION do; MRC and EER movies
+  are not). A mask drawn on a RIPPLE, MotionCor2 or RELION sum of a TIFF movie is
+  upside down relative to the TIFF file, so flip it back first. The mask is cropped
+  together with the movie when crop bounds are used. The `loss_mask_output_path`
+  mask is in the sum's frame, for the 2DTM search.
 - **Patches.** Each patch's loss is a weighted NCC/CC/MSE over its in-mask pixels.
   Patches whose fraction inside the shrunk mask is below `loss_mask_min_patch_weight`
   are dropped; the others count in proportion to that fraction.

@@ -142,9 +142,10 @@ class AlignFramesConfig(BaseAlignmentConfig):
         movie itself is unchanged, so the whole beam (and any noise fill) still goes
         into the sum. See ``docs/alignment_loss_mask.md``. Default False.
     loss_mask_path: str | None
-        A (height, width) loss mask file (the full beam) in the frame of the movie as
-        RIPPLE reads it (TIFF movies are read with the Y axis flipped, see
-        ``MovieConfig``), used instead of the movie's mask. Setting it turns the loss
+        A (height, width) loss mask file (the full beam), used instead of the movie's
+        mask. Like ``MovieConfig.mask_path`` it is in the movie file's own pixel
+        order, whatever its format, and RIPPLE gives it the movie's read flip; see
+        :func:`~ripple.utils.data_io.load_mask_for_movie`. Setting it turns the loss
         mask on. Default None.
     loss_mask_erosion_percent: float | Literal["auto"]
         How much the loss mask is shrunk, for the motion fit only, as a percentage of

@@ -12,6 +12,7 @@ from ripple.core.prepare_movie import DEFAULT_PREP_CHUNK_SIZE, prepare_movie
 from ripple.utils.data_io import (
     DEFAULT_EER_RENDER_CHUNK_SIZE,
     DEFAULT_FRAME_SUM_CHUNK_SIZE,
+    load_mask_for_movie,
     load_tensor_from_path,
     render_eer_to_tensor,
     sum_movie_frames,
@@ -48,7 +49,12 @@ class MovieConfig(BaseModelTeamTomo):
         Path to the dark map file. If None, the dark map will be initialized to zero.
     mask_path: Optional[str]
         Path to a (height, width) mask file applied uniformly to every frame during
-        preparation. If None (default), no masking is applied.
+        preparation. If None (default), no masking is applied. The mask is in the
+        movie file's own pixel order (``mask[i, j]`` is the pixel the movie file
+        stores at row ``i``, column ``j``, as mrcfile or tifffile read it), whatever
+        the mask's file format: RIPPLE gives it the movie's read flip, so a mask cut
+        from the movie's array lines up with it. See
+        :func:`~ripple.utils.data_io.load_mask_for_movie`.
     mask_fill_noise: bool
         If True (and mask_path is set), pixels where the mask is 0 are replaced with
         per-frame Poisson noise instead of being zeroed out. Default is False.
@@ -270,8 +276,16 @@ class MovieConfig(BaseModelTeamTomo):
 
     @property
     def mask(self) -> torch.Tensor | None:
-        """Get the mask tensor."""
-        return self._load_2d(self.mask_path)
+        """Get the mask tensor, in the same orientation as the movie.
+
+        The mask file is read in its own stored row order and then given the movie's
+        read flip (TIFF movies are read with the Y axis flipped, MRC and EER movies
+        are not), not that of the mask's own format; see
+        :func:`~ripple.utils.data_io.load_mask_for_movie`.
+        """
+        if self.mask_path is None:
+            return None
+        return load_mask_for_movie(self.mask_path, self.movie_path)
 
     @property
     def dark(self) -> torch.Tensor | None:
