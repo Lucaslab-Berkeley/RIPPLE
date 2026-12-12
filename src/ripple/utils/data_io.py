@@ -26,6 +26,9 @@ DM4_EXTENSIONS = (".dm4",)
 # File extensions (lower case) accepted as movies, including EER
 MOVIE_EXTENSIONS = (".eer", ".mrc", ".mrcs", ".tif", ".tiff")
 
+# Movie file extensions (lower case) RIPPLE reads with the Y axis flipped
+FLIPPED_MOVIE_EXTENSIONS = (".tif", ".tiff")
+
 # Frames (EER frames for EER) read at a time when only the sum of a movie's frames is
 # needed, to limit peak memory
 DEFAULT_FRAME_SUM_CHUNK_SIZE = 8
@@ -176,19 +179,22 @@ def _array_to_tensor(array: np.ndarray) -> torch.Tensor:
     return torch.from_numpy(array)
 
 
-def _load_tiff_array(tif_path: str | os.PathLike | Path) -> np.ndarray:
+def _load_tiff_array(
+    tif_path: str | os.PathLike | Path, flip_y: bool = True
+) -> np.ndarray:
     """Read a TIFF file with its Y axis flipped, as IMOD, MotionCor2 and RELION do.
 
     TIFF stores the top row first and MRC the bottom row; those programs flip TIFF
     rows on read so both formats share one orientation. Doing the same means gain
     flip/rotation settings carry over from them, and sums of TIFF movies have the
-    same orientation as theirs.
+    same orientation as theirs. With `flip_y` False the rows are kept as stored.
     """
     with TiffFile(tif_path) as tiff:
         array = tiff.asarray()
-    # Flip one image at a time, in place, so the stack is never copied
-    for image in array.reshape(-1, *array.shape[-2:]):
-        image[:] = image[::-1].copy()
+    if flip_y:
+        # Flip one image at a time, in place, so the stack is never copied
+        for image in array.reshape(-1, *array.shape[-2:]):
+            image[:] = image[::-1].copy()
     return array
 
 
@@ -292,6 +298,7 @@ def load_array_from_path(
     file_path: str | os.PathLike | Path,
     expected_ndim: int | None = None,
     squeeze: bool = True,
+    flip_tiff_y: bool = True,
 ) -> np.ndarray:
     """Load an array-like file into memory as a numpy array.
 
@@ -301,12 +308,16 @@ def load_array_from_path(
         Path to the file. Supported extensions (case-insensitive): ``.mrc``,
         ``.mrcs``, ``.tif``, ``.tiff``, ``.gain``, ``.dark``, ``.dm4``. TIFF files
         (including ``.gain`` and ``.dark``) are read with the Y axis flipped, as
-        IMOD, MotionCor2 and RELION read them.
+        IMOD, MotionCor2 and RELION read them, unless `flip_tiff_y` is False.
     expected_ndim : int | None
         Expected number of dimensions after optional squeezing. Default None
         skips shape validation.
     squeeze : bool
         Squeeze singleton dimensions before validating shape. Default True.
+    flip_tiff_y : bool
+        Flip TIFF files' Y axis on read. Default True. False keeps the rows in the
+        order the file stores them (as for every other format), e.g. for a mask
+        that :func:`load_mask_for_movie` orients after the movie instead.
 
     Returns
     -------
@@ -325,7 +336,7 @@ def load_array_from_path(
     if suffix in MRC_EXTENSIONS:
         array = _load_mrc_array(path_str)
     elif suffix in TIFF_EXTENSIONS:
-        array = _load_tiff_array(path_str)
+        array = _load_tiff_array(path_str, flip_y=flip_tiff_y)
     elif suffix in DM4_EXTENSIONS:
         array = _load_dm4_array(path_str)
     else:
@@ -375,6 +386,51 @@ def load_tensor_from_path(
     )
     tensor = _array_to_tensor(array)
     return tensor if dtype is None else tensor.to(dtype)
+
+
+def movie_is_read_flipped(movie_path: str | os.PathLike | Path) -> bool:
+    """Whether RIPPLE reads this movie with its Y axis flipped (TIFF; not MRC or EER).
+
+    See :func:`load_array_from_path`; EER frames are not flipped (see
+    :meth:`ripple.config.MovieConfig.gain`).
+    """
+    return Path(movie_path).suffix.lower() in FLIPPED_MOVIE_EXTENSIONS
+
+
+def load_mask_for_movie(
+    mask_path: str | os.PathLike | Path,
+    movie_path: str | os.PathLike | Path | None,
+) -> torch.Tensor:
+    """Load a (height, width) mask made for a movie, in the movie's orientation.
+
+    The mask is taken to be in the movie file's own pixel order: ``mask[i, j]``
+    covers the pixel the movie file stores at row ``i``, column ``j``, as mrcfile,
+    tifffile or numpy read both files. So a mask cut from the movie's array lines up
+    with it, whatever the two files' formats. The mask's rows are kept as stored and
+    then given the movie's read flip: flipped for a TIFF movie (as RIPPLE reads TIFF
+    movies, see :func:`load_array_from_path`), unchanged for MRC and EER movies or
+    when `movie_path` is None.
+
+    A mask drawn on a RIPPLE, MotionCor2 or RELION sum of a TIFF movie is in the
+    flipped orientation of that sum, so it must be flipped back before it is given
+    here.
+
+    Parameters
+    ----------
+    mask_path : str | os.PathLike | Path
+        The mask file; any format :func:`load_array_from_path` reads.
+    movie_path : str | os.PathLike | Path | None
+        The movie the mask was made for, or None (mask used as stored).
+
+    Returns
+    -------
+    torch.Tensor
+        float32 ``(height, width)`` mask in the orientation of the movie as read.
+    """
+    array = load_array_from_path(mask_path, expected_ndim=2, flip_tiff_y=False)
+    if movie_path is not None and movie_is_read_flipped(movie_path):
+        array = array[::-1]
+    return torch.from_numpy(np.ascontiguousarray(array, dtype=np.float32))
 
 
 def write_trajectory_to_csv(

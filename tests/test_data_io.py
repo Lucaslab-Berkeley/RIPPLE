@@ -477,6 +477,76 @@ def test_epu_gain_orientation_follows_movie_format(tmp_path, movie_name, flipped
     assert np.array_equal(cfg.gain.numpy(), expected)
 
 
+def _l_shaped_beam() -> np.ndarray:
+    """A beam mask with no flip symmetry: an L in the top-left corner of the array."""
+    beam = np.zeros((12, 10), dtype=bool)
+    beam[1:9, 1:4] = True
+    beam[1:4, 1:9] = True
+    return beam
+
+
+def _write_image(path, data: np.ndarray) -> str:
+    if path.suffix.lower() in (".mrc", ".mrcs"):
+        with mrcfile.new(str(path)) as mrc:
+            mrc.set_data(data)
+    else:
+        imwrite(str(path), data, photometric="minisblack")
+    return str(path)
+
+
+@pytest.mark.parametrize("movie_name", ["movie.tif", "movie.TIFF", "movie.mrc"])
+@pytest.mark.parametrize("mask_name", ["mask.mrc", "mask.tif"])
+def test_mask_lines_up_with_the_movie_it_was_cut_from(tmp_path, movie_name, mask_name):
+    """A mask cut from the movie file's array covers the beam of the movie as read.
+
+    Whatever the two files' formats: the mask gets the movie's read flip (TIFF movies
+    are read with Y flipped), not the one of its own file format.
+    """
+    beam = _l_shaped_beam()
+    frames = np.repeat(np.where(beam, 20, 1).astype(np.uint16)[None], 3, axis=0)
+    cfg = MovieConfig(
+        **_base_movie_config_kwargs(
+            movie_path=_write_image(tmp_path / movie_name, frames),
+            mask_path=_write_image(tmp_path / mask_name, beam.astype(np.uint8)),
+        )
+    )
+    beam_as_read = cfg.movie.sum(dim=0) > 30
+    assert torch.equal(cfg.mask.bool(), beam_as_read)
+
+
+@pytest.mark.parametrize(
+    ("movie_path", "flipped"),
+    [
+        ("movie.tif", True),
+        ("movie.tiff", True),
+        ("movie.mrc", False),
+        ("movie.mrcs", False),
+        ("movie.eer", False),
+        ("movie.EER", False),
+        (None, False),
+    ],
+)
+@pytest.mark.parametrize("mask_name", ["mask.mrc", "mask.tif"])
+def test_mask_takes_the_movie_read_flip(tmp_path, movie_path, flipped, mask_name):
+    """The mask is flipped exactly when the movie is (TIFF), not for its own format."""
+    beam = _l_shaped_beam()
+    mask_path = _write_image(tmp_path / mask_name, beam.astype(np.uint8))
+    cfg = MovieConfig(
+        **_base_movie_config_kwargs(movie_path=movie_path, mask_path=mask_path)
+    )
+    expected = beam[::-1] if flipped else beam
+    assert cfg.mask.dtype == torch.float32
+    assert np.array_equal(cfg.mask.numpy().astype(bool), expected)
+
+
+def test_load_array_from_path_can_skip_the_tiff_flip(tmp_path):
+    rows = np.arange(4 * 3, dtype=np.uint16).reshape(4, 3)
+    path = tmp_path / "image.tif"
+    imwrite(str(path), rows)
+    result = load_array_from_path(path, expected_ndim=2, flip_tiff_y=False)
+    assert np.array_equal(result, rows)
+
+
 # ---------------------------------------------------------------------------
 # Memory: TIFF flip in place, and frame sums without loading the whole movie
 # ---------------------------------------------------------------------------
