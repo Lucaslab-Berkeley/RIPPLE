@@ -486,6 +486,44 @@ class TestLossMask:
         assert float(w[:3].max()) == 0.0 and float(w[:, :3].max()) == 0.0
         assert float(w[3:13, 3:13].min()) == 1.0  # wider than the movie mask: path won
 
+    @pytest.mark.parametrize(
+        ("movie_name", "flipped"), [("movie.tif", True), ("movie.mrc", False)]
+    )
+    def test_loss_mask_path_takes_the_movie_read_flip(
+        self,
+        tmp_path,
+        computational_config,
+        output_config,
+        monkeypatch,
+        movie_name,
+        flipped,
+    ):
+        """A loss mask cut from the movie file's array lines up with the movie as read.
+
+        TIFF movies are read with the Y axis flipped, so the (MRC) loss mask is too.
+        """
+        beam = np.zeros((HEIGHT, WIDTH), dtype=np.float32)
+        beam[1:12, 1:5] = 1.0
+        beam[1:5, 1:12] = 1.0  # an L in the top-left corner: no flip symmetry
+        movie_config = MovieConfig(
+            movie_path=str(tmp_path / movie_name),
+            pixel_size=1.0,
+            fluence=40.0,
+            fluence_per_frame=10.0,
+        )
+        alignment_config = AlignFramesConfig(
+            deformation_field_resolution=(N_FRAMES, 2, 2),
+            loss_mask_path=_write_mrc(tmp_path / "loss.mrc", beam),
+            loss_mask_erosion_percent=0.0,
+        )
+        manager = _make_manager(
+            computational_config, movie_config, output_config, alignment_config
+        )
+        calls = self._capture(monkeypatch)
+        manager.estimate_motion(torch.randn(N_FRAMES, HEIGHT, WIDTH))
+        expected = beam[::-1] if flipped else beam
+        np.testing.assert_array_equal(calls[0]["loss_mask"].numpy(), expected)
+
     def test_auto_erosion_uses_the_frame_sum(
         self, computational_config, movie_config, output_config, monkeypatch
     ):
