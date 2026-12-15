@@ -20,9 +20,10 @@ movie_config:
   voltage: 300.0                      #             Accelerating voltage in kilovolts (default: 300.0)
   gain_path: null                     # (optional, default null)  Path to gain map file; null means no gain reference applied
   dark_path: null                     # (optional, default null)  Path to dark map file; null means no dark reference applied
-  gain_flip: 0                        # (optional, default 0)     Gain/Dark flip: 0 = no flip, 1 = flipY, 2 = flipX
-  gain_rot: 0                         # (optional, default 0)     Gain/Dark rotation 0 = no rotation, 1 = 90 deg, 2 = 180 deg, 3 = 270 deg (all CCW)
+  gain_flip: 0                        # (optional, default 0)     Gain/Dark flip, applied after the rotation: 0 = no flip, 1 = flipY, 2 = flipX. Same as MotionCor2 -FlipGain / RELION --gain_flip
+  gain_rot: 0                         # (optional, default 0)     Gain/Dark rotation: 0 = none, 1 = 90 deg, 2 = 180 deg, 3 = 270 deg (CCW). Same as MotionCor2 -RotGain / RELION --gain_rot
   multiply_gain: true                 # (optional, default true)  Whether to multiply movie by gain map (True) or divide (False)
+  eer_render_chunk_size: 9            # (optional, default 9)     EER movies only: number of output frames decoded at a time. Lower uses less RAM (~7.5 GB at 9 for a 4K movie); null decodes all at once (fastest, ~32 GB).
   mask_fill_noise: true               # (required for this pipeline) Replace pixels outside the estimated beam mask with per-frame Poisson noise instead of zeroing them.
 
 # --- Beam mask estimation parameters ---
@@ -31,6 +32,11 @@ beam_mask_config:
   diameter_reduction: 0.0       # (optional, default 0.0)      Fractional shrink applied to both ellipse radii; 0.1 shrinks each axis by 10% to exclude fringe artifacts at the beam edge.
   working_pixel_size: 8.0       # (optional, default 8.0)      Approximate pixel size (Angstroms) the frame sum is binned to before edge detection.
   edge_smoothing_sigma: 120.0   # (optional, default 120.0)    Gaussian smoothing sigma (Angstroms) applied before edge detection.
+
+# --- Fitted beam ellipse and crop, per movie (optional) ---
+# A BeamMaskResult as JSON, prefixed with each movie's stem. programs/decolace_refill reads it to
+# re-fill the sum outside the beam and write a 2DTM search mask. If null, not saved.
+beam_mask_output_path: ../../example/output/beam_mask.json
 
 # --- Output file configuration ---
 output_config:
@@ -41,15 +47,19 @@ output_config:
   rendered_movie_output_path: null                                    # (optional)  Path to save pre-processed & rendered movie, in MRC format. If null, not saved.
   motion_corrected_movie_output_path: null                            # (optional)  Path to save motion corrected movie (aligned, but not summed frames), in MRC format. If null, not saved.
   loss_trajectories_output_path: null                                 # (optional)  Path to save loss trajectories during optimization, in .csv format. If null, not saved.
+  loss_mask_output_path: null                                         # (optional)  Path to save the shrunk loss mask (.mrc) at the sum's pixel size: the 2DTM search mask (Panther-EM mask, Leopard-EM search_mask_path). Written only when a loss mask is used.
 
 # --- Parameters for alignment optimization stage ----
 alignment_config:
   deformation_field_resolution: [54, 4, 4]  # (required)                          Resolution of deformation field as (nt, nh, nw).
   deformation_field_path: null              # (optional)                          Path to initial deformation field file (.csv or .hdf5). If null, deformation field initialized to zero.
   use_xc_prepass: true                      # (optional, default true)            Whether to run a fast cross-correlation pre-pass to estimate global per-frame shifts before gradient optimization.
+  use_mask_in_loss: true                    # (optional, default false)           Also use the estimated beam mask as the alignment loss mask, so the fill outside the beam and the beam edge do not pin the motion. The noise fill still goes into the sum.
+  loss_mask_erosion_percent: auto           # (optional, default auto)            Shrink the beam mask, for the motion fit only, past the dark static beam edge: "auto" measures the edge from the frame sum per direction; a number shrinks by that percentage of the radius (= of the diameter), e.g. 10. The sum keeps the whole beam. See docs/alignment_loss_mask.md.
+  loss_mask_min_patch_weight: 0.5           # (optional, default 0.5)             Drop patches whose mean loss-mask weight is below this.
 
   max_iterations: 100                       # (required, default 100)             Maximum number of iterations for optimization
-  patch_shape: [1024, 1024]                 # (default [1024, 1024])              Shape of extracted movie patches in pixels (width, height)
+  patch_shape: [1024, 1024]                 # (default [1024, 1024])              Shape of extracted movie patches in pixels (height, width)
   grid_type: "catmull_rom"                  # (required, default "catmull_rom")   Type of interpolation grid for deformation field: "catmull_rom" or "bspline"
   loss_type: "ncc"                          # (required, default "mse")           Type of loss function to optimize: "mse", "cc", or "ncc".
   optimizer_type: "adam"                    # (required, default "adam")          Type of optimizer for deformation field optimization: "adam" or "lbfgs"

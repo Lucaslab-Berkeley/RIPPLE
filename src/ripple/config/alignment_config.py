@@ -26,7 +26,10 @@ class BaseAlignmentConfig(BaseModelTeamTomo):
     Parameters
     ----------
     deformation_field_resolution: tuple[int, int, int]
-        Resolution of the deformation field in pixels (nt, nh, nw).
+        Resolution of the deformation field in pixels (nt, nh, nw). The motion is
+        only fitted at the movie's frame times, so ``nt`` above the number of frames
+        adds nothing; frame alignment rebuilds such a field with one time knot per
+        frame (see :mod:`ripple.core.frame_times`).
     deformation_field_path: Optional[str]
         Path to the deformation field CSV file. If None, the backend initialises
         shifts to zero.
@@ -114,7 +117,7 @@ class AlignFramesConfig(BaseAlignmentConfig):
     Parameters
     ----------
     patch_shape: tuple[int, int]
-        Shape of the patch in pixels (width, height). Default is (1024, 1024).
+        Shape of the patch in pixels (height, width). Default is (1024, 1024).
     loss_type: Literal["mse", "cc", "ncc"]
         Type of loss function. Must be 'mse' (mean square error), 'cc'
         (cross correlation), or 'ncc' (normalized cross correlation).
@@ -134,6 +137,45 @@ class AlignFramesConfig(BaseAlignmentConfig):
         to 2 or 4 for very large (e.g. super-resolution) movies to reduce peak GPU
         memory. Only affects the whole-image pre-pass seed, not the patch-based local
         optimizer. Default is 1 (no downsampling).
+    use_mask_in_loss: bool
+        Restrict the patch optimizer's loss to the movie's mask: the mask passed to
+        :meth:`~ripple.managers.AlignFramesManager.estimate_motion` (e.g. the
+        DeCo-LACE pipeline's beam mask), or else ``movie_config.mask_path``. Pixels
+        outside the mask, shrunk by ``loss_mask_erosion_percent``, do not count; the
+        movie itself is unchanged, so the whole beam (and any noise fill) still goes
+        into the sum. See ``docs/alignment_loss_mask.md``. Default False.
+    loss_mask_path: str | None
+        A (height, width) loss mask file (the full beam), used instead of the movie's
+        mask. Like ``MovieConfig.mask_path`` it is in the movie file's own pixel
+        order, whatever its format, and RIPPLE gives it the movie's read flip; see
+        :func:`~ripple.utils.data_io.load_mask_for_movie`. Setting it turns the loss
+        mask on. Default None.
+    loss_mask_erosion_percent: float | Literal["auto"]
+        How much the loss mask is shrunk, for the motion fit only, as a percentage of
+        its radius (that of a disc with the same area): the mask's diameter is
+        reduced by this percentage. Give the full (unshrunk) beam mask. The edge of a
+        DeCo-LACE beam is a dark, static ring just inside the illuminated area; left
+        in the loss it pins the alignment towards zero motion. ``"auto"`` (the
+        default) measures how far the edge reaches inside the mask from the movie's
+        frame sum, direction by direction, and shrinks each direction by that plus
+        50 A (at most 20 %; 10 % where the edge cannot be measured); see
+        :func:`ripple.core.loss_mask.auto_loss_mask_weights`. A number fixes the
+        percentage instead: 6-10 % works for beam masks; use 0 only for a mask that
+        already excludes the beam edge. See ``docs/alignment_loss_mask.md``.
+        Default "auto".
+    loss_mask_min_patch_weight: float
+        Patches whose mean loss-mask weight is below this are dropped; the others
+        count in proportion to their mean weight. Default 0.5.
+    max_frame_jump: float | None
+        Largest shift, in Angstroms, a frame may make away from the trajectory of its
+        neighbours. Real motion between consecutive frames is a few Angstroms at most,
+        while a frame aligned to a spurious far-off correlation peak jumps hundreds.
+        Walking outward from the XC pre-pass reference frame, any frame further than
+        this from the trajectory so far is held on that trajectory and re-searched
+        within this distance using detail finer than 30 A only (in the early frames of
+        a charging lamella, coarser contrast is inverted). Frames that re-search
+        places are left out of the local fit and placed the same way after it. The
+        final field is checked for jumps too. None turns the guard off. Default 50.
     """
 
     patch_shape: tuple[PositiveInt, PositiveInt] = (1024, 1024)
@@ -142,6 +184,18 @@ class AlignFramesConfig(BaseAlignmentConfig):
     frequency_range: tuple[PositiveFloat, PositiveFloat] = (300, 10)
     use_xc_prepass: bool = True
     xc_prepass_downsample_factor: PositiveInt = 1
+    use_mask_in_loss: bool = False
+    loss_mask_path: str | None = None
+    loss_mask_erosion_percent: (
+        Annotated[float, Field(ge=0, lt=100)] | Literal["auto"]
+    ) = "auto"
+    loss_mask_min_patch_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
+    max_frame_jump: PositiveFloat | None = 50.0
+
+    @property
+    def uses_loss_mask(self) -> bool:
+        """Whether the patch optimizer's loss is restricted to a mask."""
+        return self.use_mask_in_loss or self.loss_mask_path is not None
 
     @field_validator("frequency_range")  # type: ignore[misc]
     @classmethod

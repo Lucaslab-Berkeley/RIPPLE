@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines,duplicate-code
 """Core function for polishing particles.
 
 NOTE: Untested with new torch-motion-correction work, and needs some refactoring to
@@ -38,6 +39,46 @@ from .motion_priors import (
     laplacian_compute,
     relion2019_compute,
 )
+
+
+def _deformation_field_to_keeps_the_field() -> bool:
+    """Whether ``DeformationField.to`` returns the field itself when already there.
+
+    torch-motion-correction 0.6.0 always builds a new field, whose parameters are not
+    the old field's, so gradients no longer reach the parameters being optimised.
+    Later versions return the field itself.
+    """
+    field = DeformationField(data=torch.zeros(2, 2, 2, 2))
+    return field.to("cpu") is field
+
+
+def _new_two_grid_field(
+    resolution: tuple[int, int, int], device: torch.device | str | None
+) -> DeformationField | CubicCatmullRomGrid3d:
+    """The field polishing optimises on top of the base field: zero, Catmull-Rom.
+
+    Optimise its ``parameters()``; ``.data`` follows them. It is a
+    :class:`DeformationField` on `device` wherever ``DeformationField.to`` keeps the
+    field, as :func:`correct_motion_two_grids` needs from a field with gradients
+    (newer versions read its ``grid_type``). With torch-motion-correction 0.6.0,
+    whose ``to`` would cut the gradient, it is the bare spline grid, which that
+    version evaluates directly.
+    """
+    if _deformation_field_to_keeps_the_field():
+        data = torch.zeros(2, *resolution, device=device)
+        return DeformationField(data=data, grid_type="catmull_rom")
+    return CubicCatmullRomGrid3d(resolution=resolution, n_channels=2).to(device)
+
+
+def _base_two_grid_field(
+    grid: CubicCatmullRomGrid3d | CubicBSplineGrid3d,
+    grid_type: Literal["catmull_rom", "bspline"],
+) -> DeformationField:
+    """The frozen base field for :func:`correct_motion_two_grids`, on the grid's device.
+
+    It holds the grid's values, detached: the base field gets no gradient.
+    """
+    return DeformationField(data=grid.data.detach(), grid_type=grid_type)
 
 
 # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
@@ -218,9 +259,10 @@ def core_polish_particles(
     if do_correct_motion:
         corrected_movie = correct_motion(
             image=movie,
-            deformation_grid=updated_deformation_field,
+            deformation_field=DeformationField(
+                data=updated_deformation_field, grid_type=grid_type
+            ),
             pixel_spacing=pixel_size,
-            grid_type=grid_type,
             device=device,
         )
     else:
@@ -379,9 +421,8 @@ def estimate_local_motion_2dtm_bayesian(
     deformation_field_data = setup_result["deformation_field_data"]
 
     print("Making new deformation field")
-    new_deformation_field = CubicCatmullRomGrid3d(
-        resolution=deformation_field_resolution, n_channels=2
-    ).to(device)
+    new_deformation_field = _new_two_grid_field(deformation_field_resolution, device)
+    base_deformation_field = _base_two_grid_field(deformation_field, grid_type)
     print("New deformation field made")
 
     # Setup prior-specific parameters
@@ -429,10 +470,12 @@ def estimate_local_motion_2dtm_bayesian(
 
         print("Correcting motion with two grids")
 
+        # The new field keeps its gradient in every torch-motion-correction version
+        # (see _new_two_grid_field); the base field is frozen.
         corrected_movie = correct_motion_two_grids(
             image=image,
-            new_deformation_grid=new_deformation_field,
-            base_deformation_grid=deformation_field,
+            new_deformation_field=new_deformation_field,
+            base_deformation_field=base_deformation_field,
             pixel_spacing=pixel_spacing,
             grad=True,
             device=device,
@@ -1069,6 +1112,8 @@ def _compute_loss(
         Computed loss value.
     """
     # Compute motion priors
+    # The grid's `data` property is detached; the priors need `_data`'s gradient.
+    # pylint: disable=protected-access
     e_space = torch.tensor(0.0, device=deformation_field._data.device)
     e_time = torch.tensor(0.0, device=deformation_field._data.device)
     if prior_type == "relion":
