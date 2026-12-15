@@ -159,9 +159,6 @@ class AlignFramesConfig(BaseAlignmentConfig):
         percentage instead: 6-10 % works for beam masks; use 0 only for a mask that
         already excludes the beam edge. See ``docs/alignment_loss_mask.md``.
         Default "auto".
-    loss_mask_min_patch_weight: float
-        Patches whose mean loss-mask weight is below this are dropped; the others
-        count in proportion to their mean weight. Default 0.5.
     """
 
     patch_shape: tuple[PositiveInt, PositiveInt] = (1024, 1024)
@@ -175,7 +172,6 @@ class AlignFramesConfig(BaseAlignmentConfig):
     loss_mask_erosion_percent: (
         Annotated[float, Field(ge=0, lt=100)] | Literal["auto"]
     ) = "auto"
-    loss_mask_min_patch_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
 
     @property
     def uses_loss_mask(self) -> bool:

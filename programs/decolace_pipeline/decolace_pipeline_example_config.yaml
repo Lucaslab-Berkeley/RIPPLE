@@ -51,7 +51,6 @@ alignment_config:
   use_xc_prepass: true                      # (optional, default true)            Whether to run a fast cross-correlation pre-pass to estimate global per-frame shifts before gradient optimization.
   use_mask_in_loss: true                    # (optional, default false)           Also use the estimated beam mask as the alignment loss mask, so the fill outside the beam and the beam edge do not pin the motion. The noise fill still goes into the sum.
   loss_mask_erosion_percent: auto           # (optional, default auto)            Shrink the beam mask, for the motion fit only, past the dark static beam edge: "auto" measures the edge from the frame sum per direction; a number shrinks by that percentage of the radius (= of the diameter), e.g. 10. The sum keeps the whole beam. See docs/alignment_loss_mask.md.
-  loss_mask_min_patch_weight: 0.5           # (optional, default 0.5)             Drop patches whose mean loss-mask weight is below this.
 
   max_iterations: 100                       # (required, default 100)             Maximum number of iterations for optimization
   patch_shape: [1024, 1024]                 # (default [1024, 1024])              Shape of extracted movie patches in pixels (height, width)

@@ -84,9 +84,6 @@ class AlignFramesManager(BaseModelTeamTomo):
                     "branch jd/tmc-loss-mask or later)."
                 )
             kwargs["loss_mask"] = loss_mask
-            kwargs["min_patch_weight"] = (
-                self.alignment_config.loss_mask_min_patch_weight
-            )
         return kwargs
 
     def loss_mask(

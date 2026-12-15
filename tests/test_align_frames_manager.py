@@ -401,15 +401,8 @@ class TestLossMask:
     def _capture(monkeypatch):
         calls = []
 
-        def fake_local(image, loss_mask=None, min_patch_weight=0.5, **kw):
-            calls.append(
-                dict(
-                    kw,
-                    image=image,
-                    loss_mask=loss_mask,
-                    min_patch_weight=min_patch_weight,
-                )
-            )
+        def fake_local(image, loss_mask=None, **kw):
+            calls.append(dict(kw, image=image, loss_mask=loss_mask))
             return "FINAL_FIELD", "TRAJECTORY"
 
         monkeypatch.setattr(afm_module, "estimate_global_motion", lambda **kw: None)
@@ -435,7 +428,6 @@ class TestLossMask:
             deformation_field_resolution=(N_FRAMES, 2, 2),
             use_mask_in_loss=True,
             loss_mask_erosion_percent=0.0,
-            loss_mask_min_patch_weight=0.25,
         )
         manager = _make_manager(
             computational_config, movie_config, output_config, alignment_config
@@ -443,7 +435,7 @@ class TestLossMask:
         calls = self._capture(monkeypatch)
         manager.estimate_motion(torch.randn(N_FRAMES, HEIGHT, WIDTH))
         np.testing.assert_array_equal(calls[0]["loss_mask"].numpy(), mask_array)
-        assert calls[0]["min_patch_weight"] == 0.25
+        assert "min_patch_weight" not in calls[0]
 
     def test_explicit_mask_and_crop_bounds(
         self, computational_config, movie_config, output_config, monkeypatch

@@ -14,7 +14,6 @@ alignment_config:
   use_mask_in_loss: true              # reuse the movie's mask (DeCo-LACE: the beam mask)
   # loss_mask_path: beam_mask.mrc     # ...or give the full beam mask separately
   loss_mask_erosion_percent: auto     # default: measure the edge per movie; or a fixed %, e.g. 10
-  loss_mask_min_patch_weight: 0.5     # drop patches mostly outside the shrunk mask
 output_config:
   loss_mask_output_path: loss_mask.mrc  # the shrunk mask at the sum's pixel size (2DTM search mask)
 ```
@@ -126,9 +125,11 @@ unshrunk beam mask cost about 1 %, because it keeps the edge inside the noise.
   TIFF movies are read with the Y axis flipped, as IMOD, MotionCor2 and RELION do,
   so a mask made from the raw TIFF must be flipped up–down. It is cropped together
   with the movie when crop bounds are used.
-- **Patches.** Each patch's loss is a weighted NCC/CC/MSE over its in-mask pixels.
-  Patches whose fraction inside the shrunk mask is below `loss_mask_min_patch_weight`
-  are dropped; the others count in proportion to that fraction.
+- **Patches.** Each patch's loss is a weighted NCC/CC/MSE over its in-mask pixels,
+  and the patch counts in proportion to its fraction inside the shrunk mask. Patches
+  entirely outside it are skipped. There is no threshold: also dropping patches less
+  than half (or 90 %) inside made no measurable difference (within 0.3 % on two
+  movies).
 - **XC pre-pass.** The whole-image cross-correlation pre-pass still uses the whole
   frame. It only seeds the optimizer; masking it made no difference in our tests.
 - **Dependency.** This needs a torch-motion-correction whose `estimate_local_motion`
