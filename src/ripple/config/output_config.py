@@ -59,6 +59,12 @@ class OutputConfig(BaseModelTeamTomo):
         MRC file for the sum of the motion-corrected movie without dose weighting.
     loss_trajectories_output_path : str | None
         CSV file for the optimizer's loss trajectory.
+    loss_mask_output_path : str | None
+        MRC file for the alignment loss mask as used (after shrinking), at the sum's
+        pixel size, 1 inside and 0 outside. Pass it to a 2DTM search as the mask of
+        positions where particles may lie (Panther-EM's per-micrograph ``mask``,
+        Leopard-EM's ``search_mask_path``), so peaks on and beyond the beam edge are
+        not picked. Written only when a loss mask is used.
 
     Notes
     -----
@@ -75,6 +81,7 @@ class OutputConfig(BaseModelTeamTomo):
     rendered_movie_output_path: str | None = None
     non_dw_sum_output_path: str | None = None
     loss_trajectories_output_path: str | None = None
+    loss_mask_output_path: str | None = None
 
     @property
     def output_paths(self) -> list[str]:
@@ -86,6 +93,7 @@ class OutputConfig(BaseModelTeamTomo):
             self.rendered_movie_output_path,
             self.non_dw_sum_output_path,
             self.loss_trajectories_output_path,
+            self.loss_mask_output_path,
         ]
         return [path for path in paths if path is not None]
 

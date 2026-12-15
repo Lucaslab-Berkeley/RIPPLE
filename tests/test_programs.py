@@ -101,7 +101,7 @@ class _RecordingAlignManager:
         self._previous_prepared = weakref.ref(prepared)
         return prepared
 
-    def estimate_motion(self, prepared):
+    def estimate_motion(self, prepared, mask=None, crop_bounds=None):
         return "FIELD", "TRAJECTORY"
 
     def correct_and_save(self, prepared, deformation_field, trajectory):

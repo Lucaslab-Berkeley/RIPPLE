@@ -8,6 +8,10 @@
 
 Cryo-EM movie frame alignment and polishing. RIPPLE: Realigning image patches and polishing local environment
 
+## Documentation
+
+- [Restricting the alignment loss to a mask](docs/alignment_loss_mask.md): ignore the area outside a DeCo-LACE beam and its static edge when fitting the motion (`use_mask_in_loss`, `loss_mask_erosion_percent`).
+
 ## Development
 
 The easiest way to get started is to use the [github cli](https://cli.github.com)

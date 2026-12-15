@@ -47,6 +47,7 @@ class MovieOutputPaths:
     rendered_movie_output_path: str | None
     non_dw_sum_output_path: str | None
     loss_trajectories_output_path: str | None
+    loss_mask_output_path: str | None
 
 
 def build_movie_outputs(
@@ -89,6 +90,9 @@ def build_movie_outputs(
                 loss_trajectories_output_path=_stem_prefixed(
                     output_templates.loss_trajectories_output_path, stem
                 ),
+                loss_mask_output_path=_stem_prefixed(
+                    output_templates.loss_mask_output_path, stem
+                ),
             )
         )
     return outputs
@@ -112,6 +116,7 @@ def main():
         out_cfg.rendered_movie_output_path = outputs.rendered_movie_output_path
         out_cfg.non_dw_sum_output_path = outputs.non_dw_sum_output_path
         out_cfg.loss_trajectories_output_path = outputs.loss_trajectories_output_path
+        out_cfg.loss_mask_output_path = outputs.loss_mask_output_path
 
         # Skip movies whose outputs already exist, rather than aborting the loop
         existing_outputs = out_cfg.existing_output_paths()
