@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from ripple.config.frame_weights_config import TemplateEnvelopeSource
+from ripple.core.dose_weighting import frame_bfactors_supported
 from ripple.core.frame_weight_table import (
     FrameWeightTable,
     default_bfactor_curve,
@@ -158,7 +159,10 @@ def test_template_envelope_source_reads_the_csv(tmp_path):
 
 
 def test_write_template_envelope_program(tmp_path):
-    pytest.importorskip("torch_fourier_filter.frame_weights")
+    if not frame_bfactors_supported():
+        pytest.skip(
+            "torch-fourier-filter has no per-frame B-factors (teamtomo/teamtomo#203)"
+        )
     path = PROGRAMS_DIR / "frame_weights" / "run_write_template_envelope.py"
     spec = importlib.util.spec_from_file_location(path.stem, path)
     script = importlib.util.module_from_spec(spec)

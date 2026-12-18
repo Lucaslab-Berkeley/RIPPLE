@@ -5,9 +5,10 @@ RIPPLE weights movie frames with RELION's per-frame model (Scheres, 2014)
     w_f(k) = exp(B_f k^2 / 4 + C_f)
 
 with k the spatial frequency in 1/A, B_f each frame's B-factor and C_f its log
-scale. The calculations (weights on a DFT grid, the matched template envelope) are
-in :mod:`torch_fourier_filter.frame_weights`; this module holds where the per-frame
-values come from and how they are stored:
+scale. The calculations (weighting a movie's frames, the matched template envelope)
+are in torch-fourier-filter (:mod:`torch_fourier_filter.dose_weight` and
+:func:`torch_fourier_filter.envelopes.matched_envelope`); this module holds where the
+per-frame values come from and how they are stored:
 
 * :class:`FrameWeightTable`: B and C per frame, indexed by exposure rather than
   frame number, so a table can be carried to another fractionation
@@ -342,7 +343,7 @@ def template_frame_table(
 def matched_envelope(frequency: torch.Tensor, table: FrameWeightTable) -> torch.Tensor:
     """The signal envelope of a sum weighted with `table`, 1 at k = 0.
 
-    See :func:`torch_fourier_filter.frame_weights.matched_envelope`.
+    See :func:`torch_fourier_filter.envelopes.matched_envelope`.
 
     Parameters
     ----------
@@ -357,9 +358,13 @@ def matched_envelope(frequency: torch.Tensor, table: FrameWeightTable) -> torch.
         The envelope, shaped like ``frequency``.
     """
     # pylint: disable-next=import-outside-toplevel,cyclic-import
-    from ripple.core.dose_weighting import frame_weights_module
+    from ripple.core.dose_weighting import require_frame_bfactors
 
-    return frame_weights_module().matched_envelope(  # type: ignore[no-any-return, unused-ignore]
+    require_frame_bfactors()
+    # pylint: disable-next=import-outside-toplevel
+    from torch_fourier_filter.envelopes import matched_envelope as _matched_envelope
+
+    return _matched_envelope(  # type: ignore[no-any-return, unused-ignore]
         frequency, table.bfactor, table.log_scale
     )
 

@@ -13,15 +13,17 @@ A sum is dose weighted in one of three ways, chosen by a single string:
   for example the output of RIPPLE's ``estimate_frame_weights`` program. The table
   is indexed by exposure, so it is resampled onto the movie's frames.
 
-The weights themselves are computed by ``torch_fourier_filter.frame_weights``.
+The weights themselves are computed by ``torch_fourier_filter.dose_weight``, whose
+functions take per-frame B-factors and log scales in place of G&G's model.
 """
 
 from __future__ import annotations
 
+import inspect
 import os
-from typing import TYPE_CHECKING
 
 import torch
+from torch_fourier_filter.dose_weight import dose_weight_frame_chunk
 
 from ripple.core.frame_weight_table import (
     FrameWeightTable,
@@ -29,44 +31,74 @@ from ripple.core.frame_weight_table import (
     frame_exposures,
 )
 
-if TYPE_CHECKING:
-    from types import ModuleType
-
 DOSE_WEIGHTING_GG = "gg"
 DOSE_WEIGHTING_DEFAULT = "default"
 DOSE_WEIGHTING_MODES = (DOSE_WEIGHTING_GG, DOSE_WEIGHTING_DEFAULT)
 
 
-def frame_weights_module() -> ModuleType:
-    """``torch_fourier_filter.frame_weights``, imported on first use.
+def frame_bfactors_supported() -> bool:
+    """Whether torch-fourier-filter's dose weighting takes per-frame B-factors.
 
-    The G&G path does not need it, so RIPPLE still runs with a torch-fourier-filter
-    that predates the module.
+    The G&G path does not need them, so RIPPLE still runs with a torch-fourier-filter
+    that predates them.
 
     Returns
     -------
-    ModuleType
-        The module.
+    bool
+        True if the installed torch-fourier-filter has them.
+    """
+    # pylint: disable-next=fixme
+    # TODO: pin the torch-fourier-filter release that contains teamtomo/teamtomo#203
+    # (per-frame B-factors) in pyproject.toml once it is published, and drop this.
+    return "frame_bfactors" in inspect.signature(dose_weight_frame_chunk).parameters
+
+
+def require_frame_bfactors() -> None:
+    """Check that torch-fourier-filter's dose weighting takes per-frame B-factors.
 
     Raises
     ------
     ImportError
-        If the installed torch-fourier-filter has no ``frame_weights`` module.
+        If the installed torch-fourier-filter predates them.
     """
-    # pylint: disable-next=fixme
-    # TODO: pin the torch-fourier-filter release that contains teamtomo/teamtomo#203
-    # (the `frame_weights` module) in pyproject.toml once it is published, and import
-    # it at module level.
-    try:
-        # pylint: disable=import-outside-toplevel
-        from torch_fourier_filter import frame_weights
-    except ImportError as err:
+    if not frame_bfactors_supported():
         raise ImportError(
-            "per-frame B-factor weights need torch-fourier-filter with the "
-            "frame_weights module (teamtomo/teamtomo#203); only dose_weighting 'gg' "
-            "works with the installed version"
-        ) from err
-    return frame_weights  # type: ignore[no-any-return, unused-ignore]
+            "per-frame B-factor weights need a torch-fourier-filter whose dose "
+            "weighting takes frame_bfactors (teamtomo/teamtomo#203); only "
+            "dose_weighting 'gg' works with the installed version"
+        )
+
+
+def frame_bfactor_kwargs(
+    frame_weights: FrameWeightTable | None,
+) -> dict[str, torch.Tensor]:
+    """Keyword arguments that select `frame_weights` in torch-fourier-filter.
+
+    Parameters
+    ----------
+    frame_weights : FrameWeightTable | None
+        One row per frame, or None for the G&G weights.
+
+    Returns
+    -------
+    dict[str, torch.Tensor]
+        ``frame_bfactors`` and ``frame_log_scales`` for torch-fourier-filter's
+        ``dose_weight_movie``, ``dose_weight_normalization_grid`` and
+        ``dose_weight_frame_chunk``; empty for G&G.
+
+    Raises
+    ------
+    ImportError
+        If `frame_weights` is given and the installed torch-fourier-filter does not
+        take per-frame B-factors.
+    """
+    if frame_weights is None:
+        return {}
+    require_frame_bfactors()
+    return {
+        "frame_bfactors": frame_weights.bfactor,
+        "frame_log_scales": frame_weights.log_scale,
+    }
 
 
 def validate_dose_weighting(value: str) -> str:

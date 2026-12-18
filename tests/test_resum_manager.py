@@ -12,7 +12,10 @@ import torch
 from torch_motion_correction import DeformationField, correct_motion
 
 from ripple.config import ComputationalConfig, MovieConfig, OutputConfig
-from ripple.core.dose_weighting import movie_frame_weight_table
+from ripple.core.dose_weighting import (
+    frame_bfactors_supported,
+    movie_frame_weight_table,
+)
 from ripple.core.generate_image import generate_dose_weighted_image
 from ripple.managers import ResumManager, manager_utils
 
@@ -95,8 +98,10 @@ def test_gg_resum_reproduces_the_alignment_dw_sum(tmp_path):
 
 
 def test_default_resum_uses_the_default_table(tmp_path):
-    # torch_fourier_filter.frame_weights is in teamtomo/teamtomo#203, not yet released
-    pytest.importorskip("torch_fourier_filter.frame_weights")
+    if not frame_bfactors_supported():
+        pytest.skip(
+            "torch-fourier-filter has no per-frame B-factors (teamtomo/teamtomo#203)"
+        )
     movie_path = _write_movie(tmp_path / "movie.mrc")
     field_path, _, corrected = _align_outputs(tmp_path, movie_path, _field())
     manager = ResumManager(

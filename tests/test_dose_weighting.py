@@ -6,8 +6,14 @@ import mrcfile
 import pytest
 import torch
 
-# torch_fourier_filter.frame_weights is in teamtomo/teamtomo#203, not yet released
-pytest.importorskip("torch_fourier_filter.frame_weights")
+from ripple.core.dose_weighting import frame_bfactors_supported
+
+# Per-frame B-factors are in teamtomo/teamtomo#203, not yet released
+if not frame_bfactors_supported():
+    pytest.skip(
+        "torch-fourier-filter has no per-frame B-factors (teamtomo/teamtomo#203)",
+        allow_module_level=True,
+    )
 
 # pylint: disable=wrong-import-position
 from torch_fourier_filter.dose_weight import (

@@ -12,7 +12,7 @@ from torch_fourier_filter.dose_weight import (
 )
 from torch_fourier_rescale import fourier_rescale_2d
 
-from ripple.core.dose_weighting import frame_weights_module
+from ripple.core.dose_weighting import frame_bfactor_kwargs
 
 if TYPE_CHECKING:
     from ripple.core.frame_weight_table import FrameWeightTable
@@ -167,24 +167,12 @@ def generate_summed_images(
             f"frame_weights has {frame_weights.n_frames} frames, the movie {n_frames}"
         )
 
-    # Critical-exposure (or frequency) and normalization grids for dose weighting,
-    # if requested. Only (H, W) shaped, not copied across all frames
+    # Critical-exposure and normalization grids for dose weighting, if requested.
+    # Only (H, W) shaped, not copied across all frames
     dose_weighting = None
     dw_dft = None
-    if dose_weighted and frame_weights is not None:
-        fwm = frame_weights_module()
-        dose_weighting = fwm.frame_weights_normalization_grid(
-            frame_weights.bfactor,
-            frame_weights.log_scale,
-            image_shape=out_shape,
-            pixel_size=out_pixel_size,
-            rfft=True,
-            fftshift=False,
-            device=compute_device,
-            chunk_size=chunk_size,
-        )
-        dw_dft = torch.zeros(dft_shape, dtype=complex_dtype, device=compute_device)
-    elif dose_weighted:
+    bfactor_kwargs = frame_bfactor_kwargs(frame_weights)
+    if dose_weighted:
         dose_weighting = dose_weight_normalization_grid(
             image_shape=out_shape,
             pixel_size=out_pixel_size,
@@ -197,6 +185,7 @@ def generate_summed_images(
             fftshift=False,
             device=compute_device,
             chunk_size=chunk_size,
+            **bfactor_kwargs,
         )
         dw_dft = torch.zeros(dft_shape, dtype=complex_dtype, device=compute_device)
 
@@ -223,28 +212,18 @@ def generate_summed_images(
         chunk_dft = torch.fft.rfft2(chunk, dim=(-2, -1))  # pylint: disable=not-callable
         del chunk  # free the real-space chunk before dose weighting
 
-        if frame_weights is not None:
-            frequency, log_normalization = dose_weighting
-            chunk_dft = frame_weights_module().frame_weights_chunk(
-                chunk_dft,
-                bfactor=frame_weights.bfactor[start:end],
-                log_scale=frame_weights.log_scale[start:end],
-                frequency=frequency,
-                log_normalization=log_normalization,
-                in_place=True,
-            )
-        else:
-            critical_exposure, normalization = dose_weighting
-            chunk_dft = dose_weight_frame_chunk(
-                chunk_dft=chunk_dft,
-                frame_start_idx=start,
-                Ne=critical_exposure,
-                normalization=normalization,
-                pre_exposure=pre_exposure,
-                dose_per_frame=fluence_per_frame,
-                voltage=voltage,
-                in_place=True,
-            )
+        critical_exposure, normalization = dose_weighting
+        chunk_dft = dose_weight_frame_chunk(
+            chunk_dft=chunk_dft,
+            frame_start_idx=start,
+            Ne=critical_exposure,
+            normalization=normalization,
+            pre_exposure=pre_exposure,
+            dose_per_frame=fluence_per_frame,
+            voltage=voltage,
+            in_place=True,
+            **bfactor_kwargs,
+        )
         dw_dft += torch.sum(chunk_dft, dim=0)
 
     dw_image = None
@@ -369,31 +348,21 @@ def _dose_weight_movie_to_image_streaming(
             f"frame_weights has {frame_weights.n_frames} frames, the movie {n_frames}"
         )
 
-    if frame_weights is not None:
-        grids = frame_weights_module().frame_weights_normalization_grid(
-            frame_weights.bfactor,
-            frame_weights.log_scale,
-            image_shape=frame_shape,
-            pixel_size=pixel_size,
-            rfft=True,
-            fftshift=False,
-            device=movie.device,
-            chunk_size=chunk_size,
-        )
-    else:
-        grids = dose_weight_normalization_grid(
-            image_shape=frame_shape,
-            pixel_size=pixel_size,
-            n_frames=n_frames,
-            pre_exposure=pre_exposure,
-            dose_per_frame=dose_per_frame,
-            voltage=voltage,
-            crit_exposure_bfactor=-1,
-            rfft=True,
-            fftshift=False,
-            device=movie.device,
-            chunk_size=chunk_size,
-        )
+    bfactor_kwargs = frame_bfactor_kwargs(frame_weights)
+    grids = dose_weight_normalization_grid(
+        image_shape=frame_shape,
+        pixel_size=pixel_size,
+        n_frames=n_frames,
+        pre_exposure=pre_exposure,
+        dose_per_frame=dose_per_frame,
+        voltage=voltage,
+        crit_exposure_bfactor=-1,
+        rfft=True,
+        fftshift=False,
+        device=movie.device,
+        chunk_size=chunk_size,
+        **bfactor_kwargs,
+    )
 
     image_dw = torch.zeros(frame_shape, dtype=movie.dtype, device=movie.device)
     for start in range(0, n_frames, chunk_size):
@@ -401,24 +370,16 @@ def _dose_weight_movie_to_image_streaming(
         chunk_dft = torch.fft.rfft2(  # pylint: disable=not-callable
             movie[start:end], dim=(-2, -1), norm="ortho"
         )
-        if frame_weights is not None:
-            chunk_dft = frame_weights_module().frame_weights_chunk(
-                chunk_dft,
-                bfactor=frame_weights.bfactor[start:end],
-                log_scale=frame_weights.log_scale[start:end],
-                frequency=grids[0],
-                log_normalization=grids[1],
-            )
-        else:
-            chunk_dft = dose_weight_frame_chunk(
-                chunk_dft=chunk_dft,
-                frame_start_idx=start,
-                Ne=grids[0],
-                normalization=grids[1],
-                pre_exposure=pre_exposure,
-                dose_per_frame=dose_per_frame,
-                voltage=voltage,
-            )
+        chunk_dft = dose_weight_frame_chunk(
+            chunk_dft=chunk_dft,
+            frame_start_idx=start,
+            Ne=grids[0],
+            normalization=grids[1],
+            pre_exposure=pre_exposure,
+            dose_per_frame=dose_per_frame,
+            voltage=voltage,
+            **bfactor_kwargs,
+        )
         chunk_dw = torch.fft.irfft2(  # pylint: disable=not-callable
             chunk_dft, s=frame_shape, dim=(-2, -1), norm="ortho"
         )

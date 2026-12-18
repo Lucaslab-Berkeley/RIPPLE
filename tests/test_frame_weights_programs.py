@@ -6,6 +6,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from ripple.core.dose_weighting import frame_bfactors_supported
+
 PROGRAMS_DIR = Path(__file__).resolve().parents[1] / "programs"
 
 
@@ -18,7 +20,10 @@ def _load_script(relative_path: str):
 
 
 def test_movies_from_directory_pairs_movies_with_fields(tmp_path, capsys):
-    pytest.importorskip("torch_fourier_filter.frame_weights")
+    if not frame_bfactors_supported():
+        pytest.skip(
+            "torch-fourier-filter has no per-frame B-factors (teamtomo/teamtomo#203)"
+        )
     script = _load_script("frame_weights/run_estimate_frame_weights.py")
     movies = tmp_path / "movies"
     movies.mkdir()
@@ -35,7 +40,10 @@ def test_movies_from_directory_pairs_movies_with_fields(tmp_path, capsys):
 
 
 def test_example_config_parses(tmp_path, monkeypatch):
-    pytest.importorskip("torch_fourier_filter.frame_weights")
+    if not frame_bfactors_supported():
+        pytest.skip(
+            "torch-fourier-filter has no per-frame B-factors (teamtomo/teamtomo#203)"
+        )
     import yaml  # pylint: disable=import-outside-toplevel
 
     from ripple.managers import (  # pylint: disable=import-outside-toplevel
