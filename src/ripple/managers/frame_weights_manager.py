@@ -37,6 +37,7 @@ from ripple.core.particle_pieces import (
 )
 from ripple.utils.data_io import load_tensor_from_path, write_mrc_from_tensor
 
+from .particle_inputs import leopard_backend_kwargs, load_particle_table
 from .resum_manager import load_deformation_field, prepare_and_correct_movie
 
 if TYPE_CHECKING:
@@ -116,20 +117,9 @@ class EstimateFrameWeightsManager(BaseModelTeamTomo):
     # ------------------------------------------------------------------ inputs
     def load_particles(self) -> pd.DataFrame:
         """The particle stack, with overrides applied and the selection made."""
-        df = pd.read_csv(self.particles_path, index_col=0)
-        overrides = dict(self.particle_overrides)
-        for column, value in overrides.items():
-            df[column] = value
-        sel = self.selection
-        if sel.score_column is not None:
-            if sel.score_column not in df.columns:
-                raise ValueError(f"no column {sel.score_column!r} in the particles")
-            if sel.min_score is not None:
-                df = df[df[sel.score_column] >= sel.min_score]
-            df = df.sort_values(sel.score_column, ascending=False, kind="stable")
-        if sel.max_particles is not None:
-            df = df.iloc[: sel.max_particles]
-        return df.reset_index(drop=True)
+        return load_particle_table(
+            self.particles_path, self.particle_overrides, self.selection
+        )
 
     @property
     def output_pixel_size(self) -> float:
@@ -163,86 +153,24 @@ class EstimateFrameWeightsManager(BaseModelTeamTomo):
             frames = torch.cat(out)
         return frames.cpu().contiguous()
 
-    def leopard_kwargs(  # pylint: disable=too-many-locals
+    def leopard_kwargs(
         self, df: pd.DataFrame, micrograph: str, work_csv: Path, template_size: int
     ) -> dict[str, Any]:
         """Leopard-EM's backend inputs for one micrograph's particles.
 
-        The per-particle inputs (pose, defocus, CTF settings, magnification) come
-        from Leopard-EM's particle stack for every particle. The image-side inputs
-        (the template-side whitening filter, which is the same for every particle of
-        a micrograph, and the whitened particle boxes, which are only used to check
-        the pieces) come from Leopard-EM for the first few particles only, as
-        Leopard-EM computes the micrograph's filter once per particle.
+        See :func:`~ripple.managers.particle_inputs.leopard_backend_kwargs`.
         """
-        # pylint: disable=import-outside-toplevel
-        with keep_grad_mode():
-            from leopard_em.pydantic_models.config import PreprocessingFilters
-            from leopard_em.pydantic_models.data_structures import ParticleStackCSV
-            from leopard_em.utils.backend_setup import (
-                setup_particle_backend_kwargs,
-                setup_static_particle_kwargs,
-            )
-            from leopard_em.utils.data_io import load_template_tensor
-
-        dev = self.computational_config.gpu_device
-        d = df.copy()
-        d["micrograph_path"] = micrograph
-        d["template_path"] = self.template_path
-        box = template_size + 2 * self.estimation.position_window
-        n_image = min(len(d), max(1, self.estimation.n_verify))
-
-        def stack_of(rows: pd.DataFrame, path: Path) -> Any:
-            rows.to_csv(path)
-            return ParticleStackCSV(
-                df_path=str(path),
-                extracted_box_size=(box, box),
-                original_template_size=(template_size, template_size),
-            )
-
-        stack = stack_of(d, work_csv)
-        image_stack = stack_of(
-            d.iloc[:n_image], work_csv.with_name(f"{work_csv.stem}_first.csv")
+        return leopard_backend_kwargs(
+            df,
+            micrograph,
+            self.template_path,
+            work_csv,
+            template_size,
+            box=template_size + 2 * self.estimation.position_window,
+            n_image=min(len(df), max(1, self.estimation.n_verify)),
+            preprocessing_filters=self.preprocessing_filters,
+            device=self.computational_config.gpu_device,
         )
-        template = load_template_tensor(template_volume_path=self.template_path).to(dev)
-        with mrcfile.open(micrograph, permissive=True) as mrc:
-            shape = mrc.data.shape[-2:]
-        zeros = torch.zeros(1, *shape, device=dev)
-        offsets = {
-            "euler_angle_offsets": torch.zeros(1, 3, device=dev),
-            "defocus_offsets": torch.zeros(1, device=dev),
-            "pixel_size_offsets": torch.zeros(1, device=dev),
-        }
-        with torch.no_grad():
-            kwargs = setup_static_particle_kwargs(
-                particle_stack=stack,
-                template=template,
-                euler_angles=stack.get_euler_angles(True).to(dev),
-                device_list=[dev],
-                mean_stack=zeros,
-                std_stack=zeros + 1,
-                particle_indices=[pd.RangeIndex(len(d))],
-                **offsets,
-            )
-            first = setup_particle_backend_kwargs(
-                particle_stack=image_stack,
-                template=template,
-                preprocessing_filters=PreprocessingFilters(
-                    **self.preprocessing_filters
-                ),
-                euler_angles=image_stack.get_euler_angles(True).to(dev),
-                apply_global_filtering=True,
-                device_list=[dev],
-                mean_stack=zeros,
-                std_stack=zeros + 1,
-                particle_indices=[pd.RangeIndex(n_image)],
-                **offsets,
-            )
-        filt = first["projective_filters"][0]
-        kwargs["projective_filters"] = filt[None].expand(len(d), *filt.shape)
-        kwargs["template_dft"] = first["template_dft"]
-        kwargs["particle_stack_dft"] = first["particle_stack_dft"]
-        return dict(kwargs)
 
     # --------------------------------------------------------------- the pieces
     def compute_pieces(  # pylint: disable=too-many-locals

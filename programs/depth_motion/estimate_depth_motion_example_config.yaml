@@ -1,0 +1,65 @@
+################################################
+### Depth-dependent motion estimation config ###
+################################################
+# Fits, for each movie, a shift per unit of depth that changes with the exposure (the
+# specimen tilting under the beam), from particles found on its sum. Nothing is
+# re-aligned. See README.md for the method, the output file and its sign conventions.
+#
+#   python run_estimate_depth_motion.py estimate_depth_motion_example_config.yaml
+
+computational_config:
+  gpu_id: 0                 # Integer (0), "cuda:0", or "cpu".
+  keep_movie_on_cpu: true   # stream frames to the GPU (needed for super-resolution movies)
+
+# --- The movies' preparation, as in their alignment run (copy that run's movie_config;
+#     movie_path is set per movie) ---
+movie_config:
+  pixel_size: 0.936
+  super_resolution_factor: 1
+  fluence: 54.5
+  fluence_per_frame: 1.0
+  pre_exposure: 0.0
+  voltage: 300.0
+  gain_path: null
+  dark_path: null
+  gain_flip: 0
+  gain_rot: 0
+  multiply_gain: true
+grid_type: catmull_rom            # the alignment's grid_type (CSV fields do not record it)
+skip_movie_preparation: false     # the alignment's skip_movie_preparation
+
+# --- The sum the particles were found on ---
+output_eer_grouping: null         # that sum's output_config.output_eer_grouping (EER movies only)
+dose_weighting: gg                # that sum's output_config.dose_weighting: gg | default | a table (.json). {stem} is replaced by each movie's stem.
+
+# --- Movies: raw movie + saved deformation field, or an aligned stack ---
+movies:
+  - movie_path: ../../example/movies/my_movie.eer
+    deformation_field_path: ../../example/output/my_movie_def_field.csv
+    micrograph_path: null          # particles' micrograph_path for this movie; null: file names starting with the movie stem
+  # - aligned_movie_path: ../../example/output/my_movie_corrected.mrc
+
+# --- Particles and template ---
+particles_path: ../../example/output/refined_particles.csv   # Leopard-EM particle stack CSV, with each particle's defocus refined
+template_path: ../../example/templates/60S.mrc               # the template the particles were found with
+particle_overrides: {}             # set particle CSV columns, e.g. {spherical_aberration: 2.7}
+selection:
+  score_column: null               # e.g. refined_scaled_mip; null keeps every particle
+  min_score: null
+  max_particles: null
+
+# --- The fit ---
+estimation:
+  group_exposure: 1.0              # frames are summed in groups of about this exposure (e-/A^2)
+  n_knots: 9                       # knots of the splines of exposure
+  knot_ratio: 1.5                  # each interval between knots is this many times the one before
+  knot_exposures: null             # or explicit knots (e-/A^2)
+  max_displacement: 15.0           # largest displacement the fit can follow (A)
+  search_radius: 2.0               # how far a particle may be from its position in the table (A)
+  ridge: 0.05                      # shrinkage towards no motion
+  min_particles: 20                # movies with fewer particles are skipped
+  seed: 0                          # of the random halves of the held-out check
+
+output:
+  output_dir: ../../example/output/depth_motion   # <stem>_depth_motion.json per movie, summary.csv
+  allow_file_overwrite: false

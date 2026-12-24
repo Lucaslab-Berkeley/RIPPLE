@@ -2,6 +2,7 @@
 
 from .align_frames_manager import AlignFramesManager
 from .beam_mask_manager import BeamMaskManager
+from .depth_motion_manager import EstimateDepthMotionManager
 from .frame_weights_manager import EstimateFrameWeightsManager
 from .manager_utils import (
     load_initial_deformation_field,
@@ -19,6 +20,7 @@ from .resum_manager import (
 __all__ = [
     "AlignFramesManager",
     "BeamMaskManager",
+    "EstimateDepthMotionManager",
     "EstimateFrameWeightsManager",
     "PolishParticlesManager",
     "ResumManager",
