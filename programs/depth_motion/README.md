@@ -76,8 +76,24 @@ and without it. `summary.csv` lists this for every movie:
 ## Using it in a search
 
 A search already evaluates planes of defocus, and defocus is depth. So each plane can be
-searched on its own sum, corrected for that plane's depth. Two precautions belong to the
-search, not to RIPPLE:
+searched on its own sum, corrected for that plane's depth. `run_resum.py`
+(`programs/align_movie`) writes those sums from the saved deformation field, with the
+frame weights of `output_config.dose_weighting`:
+
+```yaml
+depth_sums:
+  depth_motion_path: my_movie_depth_motion.json
+  defocus: 9500.0                             # the search's (defocus_u + defocus_v) / 2
+  defocus_offsets: [-400, -200, 0, 200, 400]  # its relative defocus values
+  output_path: my_movie_depth_sum.mrc         # my_movie_depth_sum_dz+0200.mrc, ...
+```
+
+`my_movie_depth_sum_planes.csv` lists each file's absolute defocus. A particle is best
+corrected in the plane nearest its own depth. The displacements are centred again for the
+frames being summed, so no plane moves as a whole. `group_sums` writes the dose-weighted
+sum split into groups of frames instead, for a search that shifts them itself.
+
+Two precautions belong to the search, not to RIPPLE:
 
 * **Match the noise level between planes.** Shifting the frames differently in each plane
   smears the specimen's structure and lowers the local spread of the correlations. If one

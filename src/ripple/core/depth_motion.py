@@ -200,6 +200,22 @@ class DepthMotion:  # pylint: disable=too-many-instance-attributes
         change = np.linalg.norm(self.gradient - self.gradient[:1], axis=1)
         return np.asarray(np.degrees(np.arctan(change)))
 
+    def check_exposure(self, start: float, end: float) -> None:
+        """Refuse a movie exposed outside the range the motion was fitted on.
+
+        Parameters
+        ----------
+        start, end : float
+            The movie's exposure before its first and after its last frame, e-/A^2.
+        """
+        first, last = float(self.exposure_start[0]), float(self.exposure_end[-1])
+        slack = 0.01 * (last - first)
+        if start < first - slack or end > last + slack:
+            raise ValueError(
+                f"the movie's exposure, {start:g} to {end:g} e-/A^2, is outside the "
+                f"depth motion's, {first:g} to {last:g}"
+            )
+
     def displacement(
         self,
         defocus: Any,
