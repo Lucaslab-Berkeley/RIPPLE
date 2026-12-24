@@ -538,8 +538,9 @@ def fit_curves(
         """The damped Newton step, or None if the damped matrix is not positive."""
         m = 2 * r
         jac = design[None] * lever[:, None]  # (p, g, 2r)
-        aa = -np.einsum("pgm,pgcd,pgn->mcnd", jac, hess, jac).reshape(2 * m, 2 * m)
-        ab = -np.einsum("pgm,pgcd->pmcd", jac, hess).reshape(p, 2 * m, 2)
+        aa = -np.einsum("pgm,pgcd,pgn->mcnd", jac, hess, jac)
+        aa = aa.reshape((2 * m, 2 * m))
+        ab = -np.einsum("pgm,pgcd->pmcd", jac, hess).reshape((p, 2 * m, 2))
         bb = -hess.sum(1) + np.eye(2) / search_radius**2
         aa += np.diag(np.repeat(prior, 2))
         ga = np.einsum("pgm,pgc->mc", jac, grad) - prior[:, None] * a

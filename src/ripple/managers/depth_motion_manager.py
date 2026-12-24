@@ -1,3 +1,4 @@
+# pylint: disable=duplicate-code
 """Manager estimating motion that depends on depth from particles of known pose."""
 
 from __future__ import annotations
