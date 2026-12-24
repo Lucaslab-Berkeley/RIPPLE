@@ -9,6 +9,12 @@ from pydantic import Field, model_validator
 from teamtomo_basemodel import BaseModelTeamTomo
 
 
+def _shares_path(output_path: str) -> Path:
+    """``<name>_shares.csv`` next to `output_path`."""
+    path = Path(output_path)
+    return path.with_name(f"{path.stem}_shares.csv")
+
+
 class DepthSumsConfig(BaseModelTeamTomo):
     """One dose-weighted sum per defocus plane, corrected for that plane's depth.
 
@@ -24,7 +30,8 @@ class DepthSumsConfig(BaseModelTeamTomo):
         The planes, Angstroms from `defocus`: the search's relative defocus values.
     output_path : str
         ``sum.mrc`` writes ``sum_dz+0200.mrc`` and so on, one sum per plane, and
-        ``sum_planes.csv`` with each file's absolute defocus.
+        ``sum_planes.csv`` with each file's absolute defocus, and ``sum_shares.csv``
+        with each frame's share of the sum at every spatial frequency.
     """
 
     depth_motion_path: str
@@ -55,9 +62,14 @@ class DepthSumsConfig(BaseModelTeamTomo):
         return path.with_name(f"{path.stem}_planes.csv")
 
     @property
+    def shares_path(self) -> Path:
+        """The table of each frame's share of the sum."""
+        return _shares_path(self.output_path)
+
+    @property
     def output_paths(self) -> list[str]:
         """Every file written."""
-        return [str(p) for p in (*self.plane_paths, self.table_path)]
+        return [str(p) for p in (*self.plane_paths, self.table_path, self.shares_path)]
 
 
 class GroupSumsConfig(BaseModelTeamTomo):
@@ -70,7 +82,8 @@ class GroupSumsConfig(BaseModelTeamTomo):
     ----------
     output_path : str
         MRC stack, one image per group; ``<name>_groups.csv`` next to it has each
-        group's exposure and its share of the sum.
+        group's exposure and its share of the sum, and ``<name>_shares.csv`` each
+        frame's share at every spatial frequency.
     group_exposure : float
         Exposure of each group, about, e-/A^2.
     """
@@ -85,6 +98,11 @@ class GroupSumsConfig(BaseModelTeamTomo):
         return path.with_name(f"{path.stem}_groups.csv")
 
     @property
+    def shares_path(self) -> Path:
+        """The table of each frame's share of the sum."""
+        return _shares_path(self.output_path)
+
+    @property
     def output_paths(self) -> list[str]:
         """Every file written."""
-        return [self.output_path, str(self.table_path)]
+        return [self.output_path, str(self.table_path), str(self.shares_path)]

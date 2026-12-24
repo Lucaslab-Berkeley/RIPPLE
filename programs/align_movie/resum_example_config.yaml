@@ -56,10 +56,10 @@ depth_sums: null
 #   depth_motion_path: ../../example/output/depth_motion/my_movie_depth_motion.json   # with --movie-dir: depth_motion.json
 #   defocus: null                                          # absolute defocus (A) the offsets are from: (defocus_u + defocus_v) / 2 of the search. null: the file's reference_defocus.
 #   defocus_offsets: [-400, -200, 0, 200, 400]             # the search's relative defocus values (A)
-#   output_path: ../../example/output/depth_sum.mrc        # writes depth_sum_dz-0400.mrc ... and depth_sum_planes.csv
+#   output_path: ../../example/output/depth_sum.mrc        # writes depth_sum_dz-0400.mrc ..., depth_sum_planes.csv and depth_sum_shares.csv (each frame's share of the sum)
 
 # --- (optional) The dose-weighted sum split into groups of frames that add up to it ---
 group_sums: null
 # group_sums:
-#   output_path: ../../example/output/group_sums.mrc       # a stack; group_sums_groups.csv lists each group's exposure and share
+#   output_path: ../../example/output/group_sums.mrc       # a stack; group_sums_groups.csv lists each group's exposure and share, group_sums_shares.csv each frame's share per frequency
 #   group_exposure: 1.0                                    # e-/A^2 per group

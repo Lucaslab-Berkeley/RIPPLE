@@ -1,5 +1,6 @@
 """Manager for re-summing a movie from its saved deformation field."""
 
+from pathlib import Path
 from typing import ClassVar, Literal, Self
 
 import numpy as np
@@ -26,6 +27,8 @@ from ripple.utils.data_io import write_mrc_from_tensor
 from . import manager_utils
 from .manager_utils import load_deformation_field, prepare_and_correct_movie
 
+N_SHARE_FREQUENCIES = 65  # columns of the tables of the frames' shares
+
 __all__ = ["ResumManager", "load_deformation_field", "prepare_and_correct_movie"]
 
 
@@ -35,6 +38,27 @@ def _frame_edges(movie_config: MovieConfig, n_frames: int) -> np.ndarray:
         movie_config.pre_exposure
         + np.arange(n_frames + 1) * movie_config.fluence_per_frame
     )
+
+
+def _save_shares(
+    path: Path, curves: FrameWeightCurves, movie_config: MovieConfig
+) -> None:
+    """Each frame's share of the sum at every spatial frequency.
+
+    One row per summed frame: ``exposure_start`` and ``exposure_end``, then a column
+    for each frequency, headed by it in 1/A, evenly spaced from 0 to the Nyquist
+    frequency. A share is the frame's squared normalised weight, so every frequency's
+    column sums to 1.
+    """
+    exposure = _frame_edges(movie_config, curves.n_frames)
+    k = torch.linspace(
+        0, 0.5 / curves.pixel_size, N_SHARE_FREQUENCIES, dtype=torch.float64
+    )
+    shares = curves.noise_shares(np.arange(curves.n_frames + 1), k).numpy()
+    table = pd.DataFrame(shares, columns=[f"{value:.8f}" for value in k.tolist()])
+    table.insert(0, "exposure_start", exposure[:-1])
+    table.insert(1, "exposure_end", exposure[1:])
+    table.to_csv(path, index=False)
 
 
 class ResumManager(BaseModelTeamTomo):
@@ -250,6 +274,7 @@ class ResumManager(BaseModelTeamTomo):
                 "largest_displacement": np.linalg.norm(displacement, axis=2).max(1),
             }
         ).to_csv(config.table_path, index=False)
+        _save_shares(config.shares_path, curves, movie_config)
 
     def _save_group_sums(
         self,
@@ -283,6 +308,7 @@ class ResumManager(BaseModelTeamTomo):
                 "weight": np.add.reduceat(curves.band_shares(), bounds[:-1]),
             }
         ).to_csv(config.table_path, index=False)
+        _save_shares(config.shares_path, curves, movie_config)
 
     def run(self, movie: torch.Tensor | None = None) -> None:
         """Write the configured sums (and movies) from the saved field.

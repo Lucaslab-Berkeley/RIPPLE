@@ -138,15 +138,102 @@ def test_group_sums_add_up_to_the_dose_weighted_sum(movie):
     assert np.isclose(table["weight"].sum(), 1)
 
 
+def _curves(dose_weighting):
+    try:
+        return FrameWeightCurves(dose_weighting, N_FRAMES, 0.0, PER_FRAME, 300.0, PIXEL)
+    except ImportError as error:  # the installed torch-fourier-filter is too old
+        pytest.skip(str(error))
+
+
+@pytest.mark.parametrize("dose_weighting", ["gg", "default"])
+def test_frame_shares_match_the_sums_weights(movie, dose_weighting):
+    tmp, _ = movie
+    curves = _curves(dose_weighting)
+    config = _config(
+        tmp,
+        depth_sums=_planes(tmp),
+        group_sums={"output_path": str(tmp / "g.mrc"), "group_exposure": 10.0},
+    )
+    config["output_config"]["dose_weighting"] = dose_weighting
+    ResumManager(**config).run()
+    table = pd.read_csv(tmp / "g_shares.csv")
+    assert table.equals(pd.read_csv(tmp / "sum_shares.csv"))
+    assert table.columns[:2].tolist() == ["exposure_start", "exposure_end"]
+    assert table["exposure_start"].tolist() == EDGES[:-1].tolist()
+    assert table["exposure_end"].tolist() == EDGES[1:].tolist()
+
+    k = table.columns[2:].to_numpy(float)
+    assert k.shape == (65,) and k[0] == 0
+    assert np.allclose(k, np.linspace(0, 0.5 / PIXEL, 65), atol=1e-8)
+    shares = table.iloc[:, 2:].to_numpy()
+    assert np.allclose(shares.sum(0), 1, atol=1e-6)
+
+    # averaged over the band's area, a frame's shares are its band share
+    band = np.linspace(1 / 10, 0.5 / PIXEL, 200)  # 3.5 A is beyond Nyquist here
+    average = np.array([np.interp(band, k, row) @ band for row in shares])
+    average /= average.sum()
+    assert np.allclose(average, curves.band_shares(), atol=2e-4)
+
+    # a group's share is the sum of its frames' shares
+    groups = pd.read_csv(tmp / "g_groups.csv")
+    bounds = np.arange(0, N_FRAMES + 1, 2)
+    rows = np.add.reduceat(shares, bounds[:-1])
+    expected = curves.noise_shares(bounds, torch.as_tensor(k)).numpy()
+    assert rows.shape == (len(groups), 65)
+    assert np.allclose(rows, expected, atol=1e-6)
+    assert np.allclose(
+        np.add.reduceat(average, bounds[:-1]), groups["weight"], atol=2e-4
+    )
+
+
+def test_planes_can_be_predicted_from_the_files(movie):
+    """The README's model of a particle in a plane, from the written files alone."""
+    tmp, image = movie
+    motion, curves = _motion(), _curves("gg")
+    f = np.hypot(np.fft.fftfreq(H)[:, None], np.fft.rfftfreq(W)[None]) / PIXEL
+    spectrum = np.fft.rfft2(image)
+    # a particle at 9400 A, damaged in each frame as the weights assume
+    u = motion.displacement(9400.0)[0]
+    frames = [
+        _moved(np.fft.irfft2(spectrum * curves.frame(i, torch.as_tensor(f)).numpy()), d)
+        for i, d in enumerate(u)
+    ]
+    with mrcfile.new(str(tmp / "m.mrc"), overwrite=True) as mrc:
+        mrc.set_data(np.stack(frames))
+    ResumManager(**_config(tmp, depth_sums=_planes(tmp))).run()
+
+    table = pd.read_csv(tmp / "sum_shares.csv")
+    k, shares = table.columns[2:].to_numpy(float), table.iloc[:, 2:].to_numpy()
+    band = np.linspace(1 / 10, k[-1], 200)
+    weight = np.array([np.interp(band, k, row) @ band for row in shares])
+    exposure = table[["exposure_start", "exposure_end"]].mean(axis=1)
+    saved = DepthMotion.from_json(tmp / "m_depth_motion.json")
+    planes = pd.read_csv(tmp / "sum_planes.csv")
+    where = saved.displacement([9400.0, *planes["defocus"]], exposure, weight)
+    ky, kx = np.fft.fftfreq(H)[:, None] / PIXEL, np.fft.rfftfreq(W)[None] / PIXEL
+    for name, plane in zip(planes["file"], where[1:], strict=True):
+        factor = 0
+        for share, (dy, dx) in zip(shares, where[0] - plane, strict=True):
+            phase = np.exp(-2j * np.pi * (ky * dy + kx * dx))
+            factor = factor + np.interp(f, k, share) * phase
+        predicted = np.fft.irfft2(spectrum * factor, s=(H, W))
+        actual = mrcfile.read(tmp / name)
+        assert np.std(actual - predicted) < 0.01 * np.std(image), name
+        # the far plane is smeared, so this is not just the image itself
+    assert np.std(mrcfile.read(tmp / "sum_dz-0600.mrc") - image) > 0.1 * np.std(image)
+
+
 def test_other_exposures_and_existing_files_are_refused(movie):
     tmp, _ = movie
     config = _config(tmp, depth_sums=_planes(tmp))
     config["movie_config"]["pre_exposure"] = 20.0
     with pytest.raises(ValueError, match="outside the depth motion's"):
         ResumManager(**config).run()
-    (tmp / "sum_dz+0200.mrc").write_text("")
-    with pytest.raises(ValueError, match="already exists"):
-        ResumManager(**_config(tmp, depth_sums=_planes(tmp))).run()
+    for name in ("sum_dz+0200.mrc", "sum_shares.csv"):
+        (tmp / name).write_text("")
+        with pytest.raises(ValueError, match="already exists"):
+            ResumManager(**_config(tmp, depth_sums=_planes(tmp))).run()
+        (tmp / name).unlink()
     with pytest.raises(ValueError, match="differ by at least"):
         ResumManager(
             **_config(tmp, depth_sums=_planes(tmp, defocus_offsets=[0.0, 0.2]))

@@ -93,6 +93,18 @@ corrected in the plane nearest its own depth. The displacements are centred agai
 frames being summed, so no plane moves as a whole. `group_sums` writes the dose-weighted
 sum split into groups of frames instead, for a search that shifts them itself.
 
+Both also write `<name>_shares.csv`, each frame's share of the sum at every spatial
+frequency. It has one row per summed frame: `exposure_start` and `exposure_end` (e⁻/Å²),
+then one column per frequency, headed by the frequency in 1/Å, evenly spaced from 0 to
+Nyquist. A share is the frame's squared normalised weight, so each frequency's column sums
+to 1, and adding up a group's rows gives the group's share. The displacements are centred
+under these shares averaged over 10-3.5 Å (evenly over the band's area, so each frequency
+counts in proportion to itself), which is also the `weight` in `<name>_groups.csv`.
+
+If the frame weights match the damage, the shares are also how much of a particle's signal
+each frame holds. A particle at defocus `D` then appears in the plane at defocus `d` as
+its image in the sum times `sum_f share_f(k) exp(-2πi k·(u_f(D) - u_f(d)))`.
+
 Two precautions belong to the search, not to RIPPLE:
 
 * **Match the noise level between planes.** Shifting the frames differently in each plane
