@@ -1,3 +1,4 @@
+# pylint: disable=duplicate-code
 r"""The particles' apparent size against the exposure.
 
 A particle's image can change size a little as the exposure accumulates, so that no
