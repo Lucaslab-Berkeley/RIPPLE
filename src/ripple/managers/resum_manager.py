@@ -1,19 +1,64 @@
 """Manager for re-summing a movie from its saved deformation field."""
 
+from pathlib import Path
 from typing import ClassVar, Literal, Self
 
+import numpy as np
+import pandas as pd
 import torch
 from pydantic import ConfigDict, model_validator
 from teamtomo_basemodel import BaseModelTeamTomo
 from torch_motion_correction import DeformationField
 
 from ripple.config import ComputationalConfig, MovieConfig, OutputConfig
+from ripple.config.depth_sums_config import DepthSumsConfig, GroupSumsConfig
+from ripple.config.output_config import check_file_path_and_permissions
+from ripple.core.depth_motion import DepthMotion
+from ripple.core.frame_groups import (
+    FrameWeightCurves,
+    depth_corrected_sums,
+    group_bounds,
+    weighted_group_sums,
+)
 from ripple.core.frame_times import retime_field
+from ripple.core.generate_image import fourier_crop_shape
+from ripple.utils.data_io import write_mrc_from_tensor
 
 from . import manager_utils
 from .manager_utils import load_deformation_field, prepare_and_correct_movie
 
+N_SHARE_FREQUENCIES = 65  # columns of the tables of the frames' shares
+
 __all__ = ["ResumManager", "load_deformation_field", "prepare_and_correct_movie"]
+
+
+def _frame_edges(movie_config: MovieConfig, n_frames: int) -> np.ndarray:
+    """``(n_frames + 1,)`` exposure at the frames' edges, e-/A^2."""
+    return np.asarray(
+        movie_config.pre_exposure
+        + np.arange(n_frames + 1) * movie_config.fluence_per_frame
+    )
+
+
+def _save_shares(
+    path: Path, curves: FrameWeightCurves, movie_config: MovieConfig
+) -> None:
+    """Each frame's share of the sum at every spatial frequency.
+
+    One row per summed frame: ``exposure_start`` and ``exposure_end``, then a column
+    for each frequency, headed by it in 1/A, evenly spaced from 0 to the Nyquist
+    frequency. A share is the frame's squared normalised weight, so every frequency's
+    column sums to 1.
+    """
+    exposure = _frame_edges(movie_config, curves.n_frames)
+    k = torch.linspace(
+        0, 0.5 / curves.pixel_size, N_SHARE_FREQUENCIES, dtype=torch.float64
+    )
+    shares = curves.noise_shares(np.arange(curves.n_frames + 1), k).numpy()
+    table = pd.DataFrame(shares, columns=[f"{value:.8f}" for value in k.tolist()])
+    table.insert(0, "exposure_start", exposure[:-1])
+    table.insert(1, "exposure_end", exposure[1:])
+    table.to_csv(path, index=False)
 
 
 class ResumManager(BaseModelTeamTomo):
@@ -54,6 +99,11 @@ class ResumManager(BaseModelTeamTomo):
         warns).
     skip_movie_preparation : bool
         The alignment run's ``skip_movie_preparation``.
+    depth_sums : DepthSumsConfig | None
+        Also write one sum per defocus plane, each corrected for the motion of
+        particles at that depth, with the same frame weights.
+    group_sums : GroupSumsConfig | None
+        Also write the dose-weighted sum split into groups of frames.
     """
 
     model_config: ClassVar = ConfigDict(arbitrary_types_allowed=True)
@@ -63,6 +113,8 @@ class ResumManager(BaseModelTeamTomo):
     deformation_field_path: str
     grid_type: Literal["catmull_rom", "bspline"] = "catmull_rom"
     skip_movie_preparation: bool = False
+    depth_sums: DepthSumsConfig | None = None
+    group_sums: GroupSumsConfig | None = None
 
     @model_validator(mode="after")  # type: ignore
     def _check_outputs(self) -> Self:
@@ -148,6 +200,116 @@ class ResumManager(BaseModelTeamTomo):
         )
         return corrected, movie_config
 
+    @property
+    def output_paths(self) -> list[str]:
+        """Every file the run writes."""
+        paths = list(self.output_config.output_paths)
+        for sums in (self.depth_sums, self.group_sums):
+            paths += sums.output_paths if sums is not None else []
+        return paths
+
+    def _check_output_paths(self) -> None:
+        for path in self.output_paths:
+            check_file_path_and_permissions(
+                path, self.output_config.allow_file_overwrite
+            )
+
+    def _save_extra_sums(
+        self, corrected: torch.Tensor, movie_config: MovieConfig
+    ) -> None:
+        """Write the sums per defocus plane, and the group sums."""
+        _, pixel_size = fourier_crop_shape(
+            (corrected.shape[-2], corrected.shape[-1]),
+            movie_config.pixel_size,
+            movie_config.super_resolution_factor,
+        )
+        curves = FrameWeightCurves(
+            self.output_config.dose_weighting,
+            corrected.shape[0],
+            movie_config.pre_exposure,
+            movie_config.fluence_per_frame,
+            movie_config.voltage,
+            pixel_size,
+        )
+        if self.depth_sums is not None:
+            self._save_depth_sums(self.depth_sums, corrected, movie_config, curves)
+        if self.group_sums is not None:
+            self._save_group_sums(self.group_sums, corrected, movie_config, curves)
+
+    def _save_depth_sums(
+        self,
+        config: DepthSumsConfig,
+        corrected: torch.Tensor,
+        movie_config: MovieConfig,
+        curves: FrameWeightCurves,
+    ) -> None:
+        """One sum per defocus plane, and their table."""
+        exposure = _frame_edges(movie_config, curves.n_frames)
+        motion = DepthMotion.from_json(config.depth_motion_path)
+        motion.check_exposure(exposure[0], exposure[-1])
+        centre = motion.reference_defocus if config.defocus is None else config.defocus
+        defocus = centre + np.asarray(config.defocus_offsets, float)
+        displacement = motion.displacement(
+            defocus, (exposure[:-1] + exposure[1:]) / 2, curves.band_shares()
+        )
+        sums = depth_corrected_sums(
+            corrected,
+            curves,
+            displacement,
+            self.computational_config.gpu_device,
+            movie_config.super_resolution_factor,
+        )
+        for path, image in zip(config.plane_paths, sums, strict=True):
+            write_mrc_from_tensor(
+                image,
+                str(path),
+                overwrite=self.output_config.allow_file_overwrite,
+                pixel_size=curves.pixel_size,
+            )
+        pd.DataFrame(
+            {
+                "file": [path.name for path in config.plane_paths],
+                "defocus": defocus,
+                "defocus_offset": config.defocus_offsets,
+                "largest_displacement": np.linalg.norm(displacement, axis=2).max(1),
+            }
+        ).to_csv(config.table_path, index=False)
+        _save_shares(config.shares_path, curves, movie_config)
+
+    def _save_group_sums(
+        self,
+        config: GroupSumsConfig,
+        corrected: torch.Tensor,
+        movie_config: MovieConfig,
+        curves: FrameWeightCurves,
+    ) -> None:
+        """The dose-weighted sum in groups of frames, and their table."""
+        exposure = _frame_edges(movie_config, curves.n_frames)
+        bounds = group_bounds(
+            curves.n_frames, config.group_exposure / movie_config.fluence_per_frame
+        )
+        groups = weighted_group_sums(
+            corrected,
+            curves,
+            bounds,
+            self.computational_config.gpu_device,
+            movie_config.super_resolution_factor,
+        )
+        write_mrc_from_tensor(
+            groups.cpu(),
+            config.output_path,
+            overwrite=self.output_config.allow_file_overwrite,
+            pixel_size=curves.pixel_size,
+        )
+        pd.DataFrame(
+            {
+                "exposure_start": exposure[bounds[:-1]],
+                "exposure_end": exposure[bounds[1:]],
+                "weight": np.add.reduceat(curves.band_shares(), bounds[:-1]),
+            }
+        ).to_csv(config.table_path, index=False)
+        _save_shares(config.shares_path, curves, movie_config)
+
     def run(self, movie: torch.Tensor | None = None) -> None:
         """Write the configured sums (and movies) from the saved field.
 
@@ -157,7 +319,9 @@ class ResumManager(BaseModelTeamTomo):
             The raw movie, if already loaded (see :meth:`corrected_movie`). If None,
             read from ``movie_config``.
         """
-        self.output_config.check_output_paths()
+        self._check_output_paths()
+        if self.depth_sums is not None:  # before the movie is read
+            DepthMotion.from_json(self.depth_sums.depth_motion_path)
         corrected, movie_config = self._correct(movie)
         manager_utils.save_results(
             self.output_config,
@@ -168,3 +332,5 @@ class ResumManager(BaseModelTeamTomo):
             None,  # type: ignore[arg-type, unused-ignore]
             device=self.computational_config.gpu_device,
         )
+        if self.depth_sums is not None or self.group_sums is not None:
+            self._save_extra_sums(corrected, movie_config)

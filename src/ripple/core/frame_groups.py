@@ -230,6 +230,61 @@ def weighted_group_sums(
     return out
 
 
+# pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+def depth_corrected_sums(
+    frames: torch.Tensor,
+    curves: FrameWeightCurves,
+    displacement: np.ndarray,
+    device: torch.device | str,
+    super_resolution_factor: int = 1,
+) -> torch.Tensor:
+    """Dose-weighted sums with every frame moved back by a given displacement.
+
+    Parameters
+    ----------
+    frames : torch.Tensor
+        ``(n_frames, h, w)`` aligned frames, on any device.
+    curves : FrameWeightCurves
+        The weights of the sum.
+    displacement : np.ndarray
+        ``(m, n_frames, 2)`` where a particle at each of `m` depths is in each frame,
+        relative to the sum, Angstroms (y, x)
+        (:meth:`~ripple.core.depth_motion.DepthMotion.displacement`).
+    device : torch.device | str
+        Compute device.
+    super_resolution_factor : int
+        As in :func:`weighted_group_sums`.
+
+    Returns
+    -------
+    torch.Tensor
+        ``(m, h, w)`` float32 on the CPU, one sum per depth.
+    """
+    if displacement.shape[1] != frames.shape[0]:
+        raise ValueError(
+            f"displacements for {displacement.shape[1]} frames, not {frames.shape[0]}"
+        )
+    shape, _ = fourier_crop_shape(
+        (frames.shape[-2], frames.shape[-1]),
+        curves.pixel_size / super_resolution_factor,
+        super_resolution_factor,
+    )
+    ky, kx = frequency_grid(shape, device)
+    pixels = torch.as_tensor(displacement / curves.pixel_size, dtype=torch.float32)
+    total = torch.zeros(
+        (len(displacement), shape[0], shape[1] // 2 + 1),
+        dtype=torch.complex64,
+        device=device,
+    )
+    for f, dft in weighted_frame_dfts(frames, curves, device, super_resolution_factor):
+        for m, (dy, dx) in enumerate(pixels[:, f].tolist()):
+            # frame(p + u): multiply the transform by exp(+2 pi i k.u)
+            phase_y = torch.exp(2j * math.pi * ky * dy)
+            phase_x = torch.exp(2j * math.pi * kx * dx)
+            total[m] += dft * phase_y * phase_x
+    return torch.stack([torch.fft.irfft2(t, s=shape).cpu() for t in total])
+
+
 def particle_boxes_inside(
     positions: np.ndarray, box: int, shape: tuple[int, int]
 ) -> np.ndarray:

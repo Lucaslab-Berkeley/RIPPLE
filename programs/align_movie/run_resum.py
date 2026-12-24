@@ -9,6 +9,10 @@ the default exposure curve), or a frame weight table from
 per frame instead of the alignment's grouping, each frame corrected with the field at
 its centre in time.
 
+With ``depth_sums``, one sum per defocus plane is written as well, each corrected for
+the motion of particles at that depth (``programs/depth_motion``), and with
+``group_sums`` the dose-weighted sum split into groups of frames.
+
 Usage::
 
     python run_resum.py resum_example_config.yaml                # the configured movie
@@ -18,8 +22,10 @@ With ``--movie-dir``, every movie in the directory (eer, mrc/mrcs, tif/tiff; any
 is re-summed. As in ``run_align_movies.py``, the configured paths are templates whose
 file names are prefixed with each movie's stem: ``deformation_field_path`` should be
 the alignment config's ``deformation_field_output_path``, so ``def_field.csv`` finds
-``<stem>_def_field.csv``. Movies whose outputs already exist are skipped unless
-``allow_file_overwrite`` is true, and movies with no saved field are skipped.
+``<stem>_def_field.csv``. The paths in ``depth_sums`` and ``group_sums`` are treated
+the same way (``depth_motion.json`` finds ``<stem>_depth_motion.json``). Movies whose
+outputs already exist are skipped unless ``allow_file_overwrite`` is true, and movies
+with no saved field (or no depth motion, with ``depth_sums``) are skipped.
 """
 
 import argparse
@@ -68,6 +74,9 @@ def resum_directory(manager: ResumManager, movie_dir: str) -> None:
         ),
     }
     field_template = manager.deformation_field_path
+    depth, groups = manager.depth_sums, manager.group_sums
+    depth_templates = (depth.depth_motion_path, depth.output_path) if depth else None
+    group_template = groups.output_path if groups else None
     for movie_path in get_movie_paths(movie_dir):
         stem = os.path.splitext(os.path.basename(movie_path))[0]
         field_path = stem_prefixed(field_template, stem)
@@ -79,7 +88,16 @@ def resum_directory(manager: ResumManager, movie_dir: str) -> None:
         manager.deformation_field_path = field_path
         for name, template in templates.items():
             setattr(out_cfg, name, stem_prefixed(template, stem))
-        existing = out_cfg.existing_output_paths()
+        if depth is not None and depth_templates is not None:
+            motion_path, output_path = (stem_prefixed(t, stem) for t in depth_templates)
+            assert motion_path is not None and output_path is not None
+            if not os.path.exists(motion_path):
+                print(f"Skipping {movie_path}: no depth motion at {motion_path}")
+                continue
+            depth.depth_motion_path, depth.output_path = motion_path, output_path
+        if groups is not None:
+            groups.output_path = str(stem_prefixed(group_template, stem))
+        existing = [path for path in manager.output_paths if os.path.exists(path)]
         if existing and not out_cfg.allow_file_overwrite:
             print(
                 f"Skipping {movie_path}: outputs already exist and "
