@@ -103,7 +103,9 @@ counts in proportion to itself), which is also the `weight` in `<name>_groups.cs
 
 If the frame weights match the damage, the shares are also how much of a particle's signal
 each frame holds. A particle at defocus `D` then appears in the plane at defocus `d` as
-its image in the sum times `sum_f share_f(k) exp(-2πi k·(u_f(D) - u_f(d)))`.
+`sum_f share_f(k) exp(-2πi k·(u_f(D) - u_f(d)))` times the transform of its unblurred
+image: what the sum would show, at the same place, if the particle had not moved. In the
+uncorrected sum, `u_f(d)` is zero.
 
 Two precautions belong to the search, not to RIPPLE:
 
