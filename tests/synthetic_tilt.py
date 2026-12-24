@@ -29,14 +29,15 @@ FILTERS = {
 
 
 def write_template(path: Path, scale: float = 1.0) -> None:
-    """Narrow Gaussians at random points of a ball; `scale` moves them outwards."""
+    """Narrow Gaussians at random points of a ball, enlarged `scale` times."""
     rng = np.random.default_rng(3)
     g = np.mgrid[:T, :T, :T].astype(np.float32) - T / 2
     vol = np.zeros((T, T, T), np.float32)
     atoms = rng.normal(0, T / 7, (400, 3))
     atoms = atoms[np.linalg.norm(atoms, axis=1) < T / 2.8] * scale
     for z, y, x in atoms:
-        vol += np.exp(-((g[0] - z) ** 2 + (g[1] - y) ** 2 + (g[2] - x) ** 2) / 2.0)
+        r2 = (g[0] - z) ** 2 + (g[1] - y) ** 2 + (g[2] - x) ** 2
+        vol += np.exp(-r2 / (2 * scale**2))
     with mrcfile.new(str(path), overwrite=True) as mrc:
         mrc.set_data(vol)
         mrc.voxel_size = PIXEL

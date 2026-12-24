@@ -59,6 +59,32 @@ class DepthMotionEstimation(BaseModelTeamTomo):
         return self
 
 
+class TemplateScaleEstimation(BaseModelTeamTomo):
+    """The optional measurement of the particles' size against the exposure.
+
+    Attributes
+    ----------
+    enabled : bool
+        Measure it (off by default). One line in exposure is fitted to every movie's
+        particles together (:mod:`ripple.core.template_scale`).
+    max_percent : float
+        Largest scale tried, either way, percent.
+    step_percent : float
+        Step between the scales tried, percent; the scores are interpolated between
+        them.
+    """
+
+    enabled: bool = False
+    max_percent: float = Field(default=2.5, gt=0, lt=20)
+    step_percent: float = Field(default=0.25, gt=0)
+
+    @property
+    def scales(self) -> np.ndarray:
+        """The scales tried, percent; zero is one of them."""
+        steps = max(2, round(self.max_percent / self.step_percent))
+        return np.linspace(-1, 1, 2 * steps + 1) * self.max_percent
+
+
 class DepthMotionOutput(BaseModelTeamTomo):
     """Where the estimator writes.
 
@@ -66,7 +92,8 @@ class DepthMotionOutput(BaseModelTeamTomo):
     ----------
     output_dir : str
         Directory for every output: ``<movie stem>_depth_motion.json`` for each movie
-        and ``summary.csv``, one line per movie.
+        and ``summary.csv``, one line per movie; with ``template_scale.enabled``,
+        ``template_scale.json`` for all of them.
     allow_file_overwrite : bool
         Allow replacing existing outputs.
     """
@@ -83,13 +110,19 @@ class DepthMotionOutput(BaseModelTeamTomo):
         """The table of every movie's fit."""
         return Path(self.output_dir) / "summary.csv"
 
+    @property
+    def template_scale_path(self) -> Path:
+        """The data set's template scale."""
+        return Path(self.output_dir) / "template_scale.json"
+
     def check(self, stems: list[str]) -> None:
         """Create the directory; refuse existing outputs unless overwriting."""
         os.makedirs(self.output_dir, exist_ok=True)
         if not os.access(self.output_dir, os.W_OK):
             raise ValueError(f"cannot write to {self.output_dir}")
         if not self.allow_file_overwrite:
-            paths = [self.movie_path(stem) for stem in stems] + [self.summary_path]
+            paths = [self.movie_path(stem) for stem in stems]
+            paths += [self.summary_path, self.template_scale_path]
             existing = [str(p) for p in paths if p.exists()]
             if existing:
                 raise ValueError(

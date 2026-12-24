@@ -60,6 +60,13 @@ estimation:
   min_particles: 20                # movies with fewer particles are skipped
   seed: 0                          # of the random halves of the held-out check
 
+# --- (optional, off by default) The particles' size against the exposure: one line for
+#     all the movies, written to template_scale.json. See README.md. ---
+template_scale:
+  enabled: false
+  max_percent: 2.5                 # largest scale tried, either way (%)
+  step_percent: 0.25               # step between the scales tried (%)
+
 output:
   output_dir: ../../example/output/depth_motion   # <stem>_depth_motion.json per movie, summary.csv
   allow_file_overwrite: false

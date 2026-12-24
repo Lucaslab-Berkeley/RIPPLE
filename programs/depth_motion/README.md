@@ -87,3 +87,31 @@ search, not to RIPPLE:
   before the search, subtract each from every frame where that frame shows it (at its own
   depth's displacement). Subtracted at their mean position, they reappear in the planes
   of other depths.
+
+## Option: the particles' size against the exposure
+
+A particle's apparent size can change by about a percent as the exposure accumulates.
+With `template_scale.enabled: true` (off by default) the program measures it: one straight
+line in exposure for the whole data set, fitted to every movie's particles together, at
+fixed pose, defocus, position and motion. The depth motion does not use it.
+
+It is off by default because correcting it changes scores little: the frame weights
+already put most of the signal early, where the size has changed least. It may matter more
+for specimens that charge strongly, or at high defocus. The measurement needs only refined
+particles, so it can be made before deciding.
+
+`template_scale.json`:
+
+| Key | Meaning |
+|---|---|
+| `intercept`, `slope` | `scale(e) = intercept + slope * e`, in percent; `e` in e⁻/Å² |
+| `exposure_range` | exposures measured |
+| `held_out` | mean change in the score of particles not fitted, and the line's standard errors. With 3 movies or more, each is left out in turn; otherwise random tenths of the particles are |
+
+**Sign.** The particle's image at `r`, from the particle's own centre, is the template's
+projection at `(1 + scale / 100) r`. So a positive scale is a particle that looks smaller
+than the template, and a negative slope a particle that grows. A search uses it by
+projecting the template with `(1 + scale / 100) * mag_matrix` for each group of frames.
+
+**Do not apply it to the micrograph.** The scale is about each particle's own centre.
+Magnifying the whole image would also move the particles.
