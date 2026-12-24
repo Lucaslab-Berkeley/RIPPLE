@@ -15,7 +15,11 @@ from pydantic import ConfigDict, Field, PositiveInt
 from teamtomo_basemodel import BaseModelTeamTomo
 
 from ripple.config import ComputationalConfig, MovieConfig, OutputConfig
-from ripple.config.depth_motion_config import DepthMotionEstimation, DepthMotionOutput
+from ripple.config.depth_motion_config import (
+    DepthMotionEstimation,
+    DepthMotionOutput,
+    TemplateScaleEstimation,
+)
 from ripple.config.frame_weights_config import FrameWeightsMovie, ParticleSelection
 from ripple.core.depth_motion import DepthMotion, exposure_knots, fit_depth_motion
 from ripple.core.dose_weighting import validate_dose_weighting
@@ -31,6 +35,12 @@ from ripple.core.particle_pieces import (
     particle_positions,
     radial_profile,
     whiten_frames,
+)
+from ripple.core.template_scale import (
+    ScaleScores,
+    TemplateScale,
+    fit_template_scale,
+    scale_scores,
 )
 from ripple.utils.data_io import load_tensor_from_path, write_mrc_from_tensor
 
@@ -101,6 +111,11 @@ class EstimateDepthMotionManager(BaseModelTeamTomo):
     (:class:`~ripple.core.depth_motion.DepthMotion`; the conventions are in the file)
     and ``summary.csv``.
 
+    With ``template_scale.enabled``, the particles' size against the exposure is
+    measured too, as one line for all the movies, and written to
+    ``template_scale.json`` (:class:`~ripple.core.template_scale.TemplateScale`). The
+    depth motion does not use it.
+
     Attributes
     ----------
     computational_config : ComputationalConfig
@@ -131,6 +146,8 @@ class EstimateDepthMotionManager(BaseModelTeamTomo):
         Which particles to use.
     estimation : DepthMotionEstimation
         The fit's settings.
+    template_scale : TemplateScaleEstimation
+        The optional measurement of the particles' size against the exposure.
     output : DepthMotionOutput
         Where to write.
     """
@@ -153,6 +170,7 @@ class EstimateDepthMotionManager(BaseModelTeamTomo):
     )
     selection: ParticleSelection = ParticleSelection()
     estimation: DepthMotionEstimation = DepthMotionEstimation()
+    template_scale: TemplateScaleEstimation = TemplateScaleEstimation()
     output: DepthMotionOutput
 
     def movie_dose_weighting(self, movie: FrameWeightsMovie) -> str:
@@ -284,7 +302,8 @@ class EstimateDepthMotionManager(BaseModelTeamTomo):
         -------
         tuple[DepthMotion, dict[str, Any]]
             The motion, and the fit's per-particle diagnostics (with ``rows``, the
-            particles used: those whose box is inside the image).
+            particles used: those whose box is inside the image; and, if
+            ``template_scale.enabled``, their ``scale_scores``).
         """
         est = self.estimation
         data = self.movie_groups(movie, df)
@@ -325,6 +344,8 @@ class EstimateDepthMotionManager(BaseModelTeamTomo):
             seed=est.seed,
         )
         details["rows"] = rows
+        if self.template_scale.enabled:
+            details["scale_scores"] = self._scale_scores(data, rows, motion, details)
         motion.provenance = {
             "program": "RIPPLE estimate_depth_motion",
             "movie": movie.stem,
@@ -348,6 +369,29 @@ class EstimateDepthMotionManager(BaseModelTeamTomo):
             )
         return motion, details
 
+    def _scale_scores(
+        self,
+        data: MovieGroups,
+        rows: np.ndarray,
+        motion: DepthMotion,
+        details: dict[str, Any],
+    ) -> ScaleScores:
+        """The particles' scores against the template's scale, at the fitted motion."""
+        displacement = details["offset"][:, None] + motion.displacement(
+            data.defocus[rows]
+        )
+        return scale_scores(
+            data.groups,
+            data.kwargs,
+            data.positions,
+            rows,
+            displacement,
+            motion.exposure,
+            self.template_scale.scales,
+            data.curves.pixel_size,
+            self.computational_config.gpu_device,
+        )
+
     def run(self) -> dict[str, DepthMotion]:
         """Fit every movie and write the outputs.
 
@@ -365,6 +409,7 @@ class EstimateDepthMotionManager(BaseModelTeamTomo):
         )
         claimed = np.zeros(len(df), dtype=bool)
         results: dict[str, DepthMotion] = {}
+        scores: dict[str, ScaleScores] = {}
         summary = []
         for movie in self.movies:
             mask = movie.matches(df["micrograph_path"].to_numpy()) & ~claimed
@@ -377,7 +422,11 @@ class EstimateDepthMotionManager(BaseModelTeamTomo):
                 )
                 continue
             t0 = time.time()
-            motion, _ = self.estimate_movie(movie, df[mask].reset_index(drop=True))
+            motion, details = self.estimate_movie(
+                movie, df[mask].reset_index(drop=True)
+            )
+            if self.template_scale.enabled:
+                scores[movie.stem] = details["scale_scores"]
             motion.to_json(self.output.movie_path(movie.stem))
             results[movie.stem] = motion
             summary.append(
@@ -391,4 +440,28 @@ class EstimateDepthMotionManager(BaseModelTeamTomo):
         if not results:
             raise ValueError("no movie had enough particles")
         pd.DataFrame(summary).to_csv(self.output.summary_path, index=False)
+        if self.template_scale.enabled:
+            self._save_template_scale(scores)
         return results
+
+    def _save_template_scale(self, scores: dict[str, ScaleScores]) -> TemplateScale:
+        """Fit the data set's template scale, and write it."""
+        scale, gains = fit_template_scale(scores, self.estimation.seed)
+        scale.held_out["gain_percent_by_movie"] = {
+            stem: float(100 * gain.mean()) for stem, gain in gains.items()
+        }
+        scale.provenance = {
+            "program": "RIPPLE estimate_depth_motion",
+            "template": Path(self.template_path).name,
+            "dose_weighting": self.dose_weighting,
+            "template_scale": self.template_scale.model_dump(),
+        }
+        largest = np.abs(scale.percent(scale.exposure_range)).max()
+        if largest > self.template_scale.max_percent:
+            warnings.warn(
+                f"the template scale reaches {largest:.2f} %, beyond the scales tried; "
+                "raise template_scale.max_percent",
+                stacklevel=3,
+            )
+        scale.to_json(self.output.template_scale_path)
+        return scale

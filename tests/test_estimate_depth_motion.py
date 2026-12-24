@@ -28,6 +28,7 @@ from torch_motion_correction import DeformationField
 from ripple.core.depth_motion import DepthMotion
 from ripple.core.frame_groups import correlation_maps
 from ripple.core.particle_pieces import keep_grad_mode, particle_positions
+from ripple.core.template_scale import TemplateScale
 from ripple.managers import EstimateDepthMotionManager
 from ripple.managers.particle_inputs import leopard_backend_kwargs
 
@@ -119,6 +120,8 @@ def test_known_tilt_is_recovered_and_none_is_found_when_still(movies, tmp_path):
     assert rms(still.shift) < 0.15
     assert abs(still.held_out["gain_percent"]) < 1
 
+    # the template scale is an option, off by default
+    assert not (tmp_path / "template_scale.json").exists()
     summary = pd.read_csv(tmp_path / "summary.csv")
     assert summary["movie"].tolist() == ["tilting", "still"]
     assert summary["particles"][0] == motion.held_out["particles"]
@@ -165,6 +168,37 @@ def test_maps_peak_where_a_particle_is_drawn(movies, tmp_path):
             best = np.array(np.unravel_index(maps.values[i, g].argmax(), shape))
             peak = (best - shape[0] // 2) * maps.spacing
             assert np.abs(peak - where[0, g]).max() <= maps.spacing
+
+
+def test_growing_particles_give_a_falling_scale(movies, tmp_path):
+    """Particles that are magnified by 3 % in all during the exposure."""
+    size = np.linspace(0.985, 1.015, N_FRAMES)
+    templates = [tmp_path / f"t{f}.mrc" for f in range(N_FRAMES)]
+    for path, factor in zip(templates, size, strict=True):
+        write_template(path, factor)
+    df = particle_table(tmp_path / "grow_sum.mrc", movies / "template.mrc", 4)
+    frames = torch.randn(N_FRAMES, SIZE, SIZE, generator=torch.Generator())
+    still = np.zeros((len(df), N_FRAMES, 2))
+    paint_movie(frames, df, templates, still, 0.25, tmp_path)
+    write_stack(tmp_path / "grow.mrc", frames)
+    df.to_csv(tmp_path / "particles.csv")
+    config = _config(
+        tmp_path, tmp_path / "out", ("grow",),
+        template_path=str(movies / "template.mrc"),
+        template_scale={"enabled": True, "max_percent": 4.0, "step_percent": 0.5},
+    )  # fmt: skip
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # there is no depth motion to find
+        EstimateDepthMotionManager(**config).run()
+    scale = TemplateScale.from_json(tmp_path / "out" / "template_scale.json")
+    # an image that is `size` times larger is the projection at r / size
+    truth = 100 * (1 / size - 1)
+    slope = np.polyfit(EXPOSURE, truth, 1)[0]
+    assert slope < 0
+    assert abs(scale.slope - slope) < max(4 * scale.held_out["slope_se"], 0.15 * -slope)
+    assert np.abs(scale.percent(EXPOSURE) - truth)[:6].max() < 0.5
+    assert scale.held_out["gain_percent"] > 3 * scale.held_out["gain_percent_se"]
+    assert scale.held_out["left_out"] == "particles"
 
 
 def test_existing_outputs_and_unusable_inputs_are_refused(movies, tmp_path):

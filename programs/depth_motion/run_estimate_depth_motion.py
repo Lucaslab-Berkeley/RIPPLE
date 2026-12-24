@@ -18,7 +18,9 @@ the directory, each with the field ``<stem>_<name>`` next to ``--deformation-fie
 (the naming of ``run_align_movies.py``).
 
 Outputs (in ``output.output_dir``): ``<stem>_depth_motion.json`` for every movie, and
-``summary.csv`` with each movie's held-out gain and tilt.
+``summary.csv`` with each movie's held-out gain and tilt. With
+``template_scale.enabled`` (off by default), also ``template_scale.json``: the
+particles' size against the exposure, one line for all the movies.
 """
 
 import argparse
@@ -26,6 +28,7 @@ import os
 from pathlib import Path
 
 from ripple.config.frame_weights_config import FrameWeightsMovie
+from ripple.core.template_scale import TemplateScale
 from ripple.managers import EstimateDepthMotionManager
 from ripple.utils.data_io import MOVIE_EXTENSIONS
 
@@ -93,6 +96,14 @@ def main() -> None:
             f"score {check['gain_percent']:+.2f} +- {check['gain_percent_se']:.2f} % "
             f"({check['particles']} particles; the halves' gradients agree "
             f"{check['gradient_agreement_of_halves']:.2f})"
+        )
+    if manager.template_scale.enabled:
+        scale = TemplateScale.from_json(manager.output.template_scale_path)
+        check = scale.held_out
+        print(
+            f"Template scale: {scale.intercept:+.3f} {scale.slope:+.4f} +- "
+            f"{check['slope_se']:.4f} % per e-/A^2 x exposure; held-out score "
+            f"{check['gain_percent']:+.2f} +- {check['gain_percent_se']:.2f} %"
         )
     print(f"Wrote {manager.output.output_dir}")
 
