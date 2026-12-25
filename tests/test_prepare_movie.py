@@ -3,6 +3,8 @@
 # pylint: disable=redefined-outer-name
 # (pytest fixtures intentionally use same names as parameters)
 
+import sys
+
 import pytest
 import torch
 
@@ -10,8 +12,11 @@ from ripple.core.prepare_movie import (
     apply_dark,
     apply_gain,
     apply_mask,
+    detect_hot_pixels,
+    find_persistent_hot_pixels,
     prepare_movie,
     remove_hot_pixels,
+    replace_hot_pixels,
     transform_reference_map,
 )
 
@@ -165,6 +170,257 @@ def test_remove_hot_pixels_preserves_shape():
     movie = torch.randn(3, 20, 20, dtype=torch.float32)
     result = remove_hot_pixels(movie, threshold=10.0)
     assert result.shape == movie.shape
+
+
+# Tests for the persistent (movie-sum) hot-pixel mask
+def _sparse_movie_with_hot_pixels(n_frames=600, size=192, rate=0.08, n_hot=24, seed=0):
+    """Poisson movie at `rate` counts/pixel/frame with injected persistent hot pixels.
+
+    0.08 counts per pixel per frame is a 300 kV EER movie split into frames of about
+    0.1 e/A^2. Hot pixels fire 0.3 to 5 extra counts per frame (4x to 60x the mean).
+
+    Returns (movie, real_counts, gain, hot_mask), where `movie` = real counts plus the
+    hot pixels' extra counts, and `real_counts` excludes them.
+    """
+    generator = torch.Generator().manual_seed(seed)
+    real = torch.poisson(torch.full((n_frames, size, size), rate), generator=generator)
+    gain = 1.0 + 0.03 * torch.randn(size, size, generator=generator)
+
+    hot = torch.zeros(size, size, dtype=torch.bool)
+    # Keep injected pixels away from the edges and from each other
+    candidates = torch.randperm((size - 8) ** 2, generator=generator)[: n_hot * 4]
+    for flat in candidates.tolist():
+        y, x = divmod(flat, size - 8)
+        y, x = y + 4, x + 4
+        if not hot[y - 2 : y + 3, x - 2 : x + 3].any():
+            hot[y, x] = True
+        if int(hot.sum()) == n_hot:
+            break
+    extra_rate = torch.zeros(size, size)
+    rates = torch.tensor([0.3, 1.0, 5.0])
+    extra_rate[hot] = rates.repeat(n_hot)[: int(hot.sum())]
+    extra = torch.poisson(extra_rate.expand(n_frames, size, size), generator=generator)
+    return real + extra, real, gain, hot
+
+
+def test_find_persistent_hot_pixels_sparse_frames():
+    """The movie-sum mask finds exactly the injected hot pixels in sparse frames."""
+    movie, _, gain, hot = _sparse_movie_with_hot_pixels()
+    found = find_persistent_hot_pixels(movie, gain, None, chunk_size=7)
+    assert torch.equal(found, hot)
+
+
+def test_persistent_mask_keeps_real_counts_per_frame_does_not():
+    """At ~0.08 counts/pixel/frame the per-frame filter removes real counts; the
+    persistent mask removes none and still takes out the hot pixels' excess."""
+    movie, real, gain, hot = _sparse_movie_with_hot_pixels()
+    corrected = movie * gain
+    real_corrected = real * gain
+    real_total = float(real_corrected[:, ~hot].sum())
+
+    per_frame = remove_hot_pixels(corrected)
+    removed_per_frame = float((corrected - per_frame)[:, ~hot].sum()) / real_total
+    assert removed_per_frame > 1e-3  # the problem this guards against
+
+    mask = find_persistent_hot_pixels(movie, gain, None)
+    persistent = replace_hot_pixels(corrected, mask)
+    # Pixels that are not hot are untouched, frame by frame
+    assert torch.equal(persistent[:, ~hot], corrected[:, ~hot])
+    # The hot pixels' extra counts are gone (to within the neighbours' noise)
+    injected = float((corrected - real_corrected)[:, hot].sum())
+    left = float((persistent - real_corrected)[:, hot].sum())
+    assert abs(left) < 0.05 * injected
+
+
+def test_persistent_mask_independent_of_fractionation():
+    """Grouping the same counts into fewer frames gives the same mask."""
+    movie, _, gain, hot = _sparse_movie_with_hot_pixels(n_frames=600)
+    grouped = movie.reshape(60, 10, *movie.shape[-2:]).sum(dim=1)
+    fine = find_persistent_hot_pixels(movie, gain, None)
+    coarse = find_persistent_hot_pixels(grouped, gain, None)
+    assert torch.equal(fine, coarse)
+    assert torch.equal(fine, hot)
+
+
+def test_find_persistent_hot_pixels_applies_gain_and_dark():
+    """A pixel made hot by its gain is found; the dark map is subtracted per frame."""
+    generator = torch.Generator().manual_seed(1)
+    movie = torch.poisson(torch.full((50, 64, 64), 2.0), generator=generator)
+    gain = torch.ones(64, 64)
+    gain[10, 20] = 40.0
+    dark = torch.zeros(64, 64)
+    dark[30, 40] = 5.0  # 50 frames x 5 = 250 counts (25 sd) too many in the raw sum
+    movie[:, 30, 40] += 5.0
+
+    found = find_persistent_hot_pixels(movie, gain, dark, multiply_gain=True)
+    assert found[10, 20]
+    assert int(found.sum()) == 1
+    # Without the dark map, the offset pixel stands out as well
+    assert find_persistent_hot_pixels(movie, gain, None)[30, 40]
+
+
+def test_detect_hot_pixels_ignores_smooth_contrast_and_neighbours():
+    """A step in brightness is not flagged, nor are a very hot pixel's neighbours."""
+    generator = torch.Generator().manual_seed(2)
+    level = torch.full((128, 128), 100.0)
+    level[:, 64:] = 300.0  # e.g. vacuum next to ice, in a high-dose sum
+    image = torch.poisson(level, generator=generator)
+    image[40, 30] = 1e6  # a very hot pixel
+    image[90, 100] = 0.0  # a dead pixel
+
+    found = detect_hot_pixels(image)
+    expected = torch.zeros(128, 128, dtype=torch.bool)
+    expected[40, 30] = True
+    expected[90, 100] = True
+    assert torch.equal(found, expected)
+
+
+def _counts_and_gain(counts, size=512, seed=0, step=1.0):
+    """Poisson image at `counts` electrons/pixel, and a gain map of 1 +- 0.03.
+
+    The right half has `step` times the counts, e.g. vacuum next to ice.
+    """
+    generator = torch.Generator().manual_seed(seed)
+    level = torch.full((size, size), float(counts))
+    level[:, size // 2 :] *= step
+    image = torch.poisson(level, generator=generator)
+    return image, 1.0 + 0.03 * torch.randn(size, size, generator=generator)
+
+
+@pytest.mark.parametrize("scale", [1.0, 100.0])
+@pytest.mark.parametrize(
+    "counts",
+    [0.05, 0.1, 0.2, 0.4, 0.5, 0.55, 0.57, 0.6, 0.63, 0.65, 0.67, 0.7, 1, 1.6, 4, 40],
+)
+def test_detect_hot_pixels_keeps_real_electrons_at_any_dose(counts, scale):
+    """No real electron is flagged, however few counts the whole sum has.
+
+    At 0.55-0.65 counts per pixel most residuals are 0 or a small gain difference, so
+    the MAD alone puts the threshold below one electron.
+    """
+    image, gain = _counts_and_gain(counts)
+    assert not detect_hot_pixels(image * gain * scale).any()
+
+
+@pytest.mark.parametrize("counts", [0.05, 0.2, 0.58, 0.7, 4, 40])
+def test_detect_hot_pixels_finds_hot_pixels_at_any_dose(counts):
+    """Persistent hot pixels are found, and nothing else is, at every dose."""
+    image, gain = _counts_and_gain(counts, seed=5)
+    hot = torch.zeros_like(image, dtype=torch.bool)
+    hot[4::32, 4::32] = True  # 256 pixels, 0.1 % of the image
+    # 30 electrons in a sparse sum, 20 sd in a dense one
+    image[hot] += max(30.0, 20.0 * counts**0.5)
+    assert torch.equal(detect_hot_pixels(image * gain), hot)
+
+
+@pytest.mark.parametrize("counts", [0.7, 1, 1.6, 4, 14, 40])
+def test_one_electron_floor_does_not_act_on_dense_sums(counts, monkeypatch):
+    """From 0.7 counts per pixel up, the mask is the same as without the floor."""
+    image, gain = _counts_and_gain(counts, seed=6, step=3.0)
+    # Excesses from 0 to 40 sd, so some lie close to the threshold on either side
+    image[4::32, 4::32] += torch.linspace(0, 40, 256).view(16, 16) * counts**0.5
+    with_floor = detect_hot_pixels(image * gain)
+
+    # `ripple.core` exports the function `prepare_movie` under its module's name
+    module = sys.modules["ripple.core.prepare_movie"]
+    monkeypatch.setattr(module, "_one_electron", lambda values, _: values.new_zeros(()))
+    assert with_floor.any()
+    assert torch.equal(with_floor, detect_hot_pixels(image * gain))
+
+
+@pytest.mark.parametrize("counts", [0.0, 0.002])
+def test_detect_hot_pixels_nearly_empty_image(counts):
+    """An image with too few electrons to judge has no hot pixels."""
+    image, gain = _counts_and_gain(counts)
+    assert not detect_hot_pixels(image * gain).any()
+
+
+def test_detect_hot_pixels_rejects_non_2d():
+    """detect_hot_pixels takes a single image."""
+    with pytest.raises(ValueError, match="2-D"):
+        detect_hot_pixels(torch.zeros(2, 8, 8))
+
+
+def test_replace_hot_pixels_skips_masked_neighbours():
+    """Adjacent hot pixels are replaced from their unmasked neighbours only."""
+    movie = torch.ones(2, 8, 8)
+    movie[:, 3, 3] = 100.0
+    movie[:, 3, 4] = 100.0
+    movie[1, 2, 2] = 3.0  # an unmasked neighbour of (3, 3) in frame 1 only
+    mask = torch.zeros(8, 8, dtype=torch.bool)
+    mask[3, 3] = mask[3, 4] = True
+
+    result = replace_hot_pixels(movie, mask)
+    assert result[0, 3, 3] == pytest.approx(1.0)
+    assert result[0, 3, 4] == pytest.approx(1.0)
+    assert result[1, 3, 3] == pytest.approx((6 * 1.0 + 3.0) / 7)
+    unmasked = ~mask
+    assert torch.equal(result[:, unmasked], movie[:, unmasked])
+
+
+def test_replace_hot_pixels_fully_masked_neighbourhood():
+    """A masked pixel with no unmasked neighbour takes the frame's unmasked mean."""
+    movie = torch.full((1, 9, 9), 2.0)
+    movie[0, 3:6, 3:6] = 50.0
+    mask = torch.zeros(9, 9, dtype=torch.bool)
+    mask[3:6, 3:6] = True
+    result = replace_hot_pixels(movie, mask)
+    assert result[0, 4, 4] == pytest.approx(2.0)
+    assert torch.allclose(result[0][mask], torch.full((9,), 2.0))
+
+
+def test_replace_hot_pixels_shape_mismatch():
+    """The mask must match the frame shape."""
+    with pytest.raises(ValueError, match="does not match"):
+        replace_hot_pixels(torch.zeros(2, 8, 8), torch.zeros(4, 4, dtype=torch.bool))
+
+
+@pytest.mark.parametrize("mode", ["sum", "per_frame", "off"])
+def test_prepare_movie_hot_pixel_modes(mode):
+    """prepare_movie replaces a persistent hot pixel unless hot_pixel_mode is off."""
+    generator = torch.Generator().manual_seed(3)
+    movie = torch.poisson(torch.full((20, 32, 32), 5.0), generator=generator)
+    movie[:, 10, 12] = 500.0
+
+    result = prepare_movie(
+        movie, None, None, gain_flip=0, gain_rot=0, hot_pixel_mode=mode
+    )
+    # prepare_movie subtracts each frame's mean; compare with the pixel's neighbours
+    spike = result[:, 10, 12]
+    neighbours = result[:, 9:12, 11:14].mean(dim=(-2, -1))
+    if mode == "off":
+        assert torch.all(spike - neighbours > 100.0)
+    else:
+        assert torch.all((spike - neighbours).abs() < 10.0)
+
+
+def test_prepare_movie_sum_mode_leaves_other_pixels():
+    """In "sum" mode only the persistent hot pixel changes, in every frame."""
+    movie, _, gain, hot = _sparse_movie_with_hot_pixels(n_frames=200, size=96, n_hot=4)
+    off = prepare_movie(movie, gain, None, 0, 0, hot_pixel_mode="off")
+    summed = prepare_movie(movie, gain, None, 0, 0, hot_pixel_mode="sum")
+    # Each frame's mean is subtracted after the correction, so undo that offset
+    offset = (summed - off)[:, ~hot].mean(dim=-1, keepdim=True)
+    assert torch.allclose(
+        (summed - off)[:, ~hot], offset.expand(-1, int((~hot).sum())), atol=1e-5
+    )
+    assert not torch.allclose(summed[:, hot], off[:, hot])
+
+
+def test_prepare_movie_per_frame_mode_matches_remove_hot_pixels():
+    """hot_pixel_mode="per_frame" is the previous per-frame filter."""
+    generator = torch.Generator().manual_seed(4)
+    movie = torch.poisson(torch.full((6, 32, 32), 0.1), generator=generator)
+    expected = remove_hot_pixels(movie.clone())
+    expected = expected - expected.mean(dim=(1, 2), keepdim=True)
+    result = prepare_movie(movie, None, None, 0, 0, hot_pixel_mode="per_frame")
+    assert torch.allclose(result, expected)
+
+
+def test_prepare_movie_rejects_unknown_hot_pixel_mode():
+    """An unknown hot_pixel_mode raises."""
+    with pytest.raises(ValueError, match="hot_pixel_mode"):
+        prepare_movie(torch.zeros(2, 8, 8), None, None, 0, 0, hot_pixel_mode="median")
 
 
 # Tests for apply_mask

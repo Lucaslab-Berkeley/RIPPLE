@@ -1,12 +1,18 @@
 """Serialization and validation of movie parameters for 2DTM."""
 
 import torch
-from pydantic import PositiveInt, field_validator
+from pydantic import PositiveFloat, PositiveInt, field_validator
 from teamtomo_basemodel import BaseModelTeamTomo
 
 from ripple.config.crop_bounds_config import CropBoundsConfig
 from ripple.core.crop_bounds import CropBounds
-from ripple.core.prepare_movie import DEFAULT_PREP_CHUNK_SIZE, prepare_movie
+from ripple.core.prepare_movie import (
+    DEFAULT_HOT_PIXEL_MODE,
+    DEFAULT_HOT_PIXEL_THRESHOLD,
+    DEFAULT_PREP_CHUNK_SIZE,
+    HotPixelMode,
+    prepare_movie,
+)
 from ripple.utils.data_io import load_tensor_from_path, render_eer_to_tensor
 
 
@@ -59,6 +65,16 @@ class MovieConfig(BaseModelTeamTomo):
     multiply_gain: bool
         Whether to multiply the movie by the gain map or divide the movie by the
         gain map. Default is True.
+    hot_pixel_mode: Literal["sum", "per_frame", "off"]
+        How hot pixels are found and replaced during preparation. ``"sum"``
+        (default) detects them once on the gain/dark-corrected sum of all frames and
+        replaces the same pixels in every frame, which is safe at any fractionation.
+        ``"per_frame"`` is the previous per-frame filter, which removes real counts
+        when frames are sparse (e.g. about 2.7 % of all counts at 0.08 counts per
+        pixel per frame). ``"off"`` disables the correction. See
+        :func:`~ripple.core.prepare_movie.prepare_movie`.
+    hot_pixel_threshold: float
+        Number of noise standard deviations beyond which a pixel is hot. Default 10.
     """
 
     movie_path: str | None = None
@@ -76,6 +92,8 @@ class MovieConfig(BaseModelTeamTomo):
     mask_path: str | None = None
     mask_fill_noise: bool = False
     crop_bounds_config: CropBoundsConfig = CropBoundsConfig()
+    hot_pixel_mode: HotPixelMode = DEFAULT_HOT_PIXEL_MODE
+    hot_pixel_threshold: PositiveFloat = DEFAULT_HOT_PIXEL_THRESHOLD
 
     @field_validator("gain_flip")  # type: ignore[misc]
     @classmethod
@@ -105,6 +123,9 @@ class MovieConfig(BaseModelTeamTomo):
         crop_bounds: CropBounds | None = None,
     ) -> torch.Tensor:
         """Apply gain, dark, hot-pixel, mask, and mean-zero corrections to a movie.
+
+        Hot pixels are handled as ``self.hot_pixel_mode`` and
+        ``self.hot_pixel_threshold`` say.
 
         Parameters
         ----------
@@ -154,6 +175,8 @@ class MovieConfig(BaseModelTeamTomo):
             storage_device=storage_device,
             chunk_size=chunk_size,
             crop_bounds=crop_bounds,
+            hot_pixel_mode=self.hot_pixel_mode,
+            hot_pixel_threshold=self.hot_pixel_threshold,
         )
 
     def compute_crop_bounds(self, mask: torch.Tensor) -> CropBounds | None:
