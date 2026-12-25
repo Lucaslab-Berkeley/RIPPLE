@@ -18,6 +18,10 @@ DEFAULT_HOT_PIXEL_THRESHOLD = 10.0
 # Median absolute deviation to standard deviation, for normally distributed data
 _MAD_TO_STD = 1.4826
 
+# Share of the pixels that measures the size of one electron; the furthest from their
+# local median, which may be hot, are left out
+_ONE_ELECTRON_PIXEL_SHARE = 0.99
+
 # 3x3 kernel that averages the 8-neighborhood of a pixel (center excluded)
 _NEIGHBOR_AVERAGE_KERNEL = (
     torch.tensor([[1.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0]]) / 8.0
@@ -378,8 +382,14 @@ def detect_hot_pixels(
     Each pixel is compared with the median of the 5 x 5 window around it, so smooth
     specimen contrast and edges (ice, vacuum, beam edges) cancel, and a very hot pixel
     does not drag its neighbours over the threshold. The noise sd is estimated
-    robustly from the median absolute deviation of that residual over the central
-    half of the image, the same region the per-frame filter uses.
+    robustly from the median absolute deviation (MAD) of that residual over the central
+    half of the image, the same region the per-frame filter uses, but is never taken
+    below the size of one electron.
+
+    That floor matters below about 0.7 counts per pixel, where most residuals are 0 or
+    the small difference between two pixels' gains. The MAD is then close to 0, and
+    without the floor single electrons are flagged. Above that the MAD is larger than
+    one electron and sets the threshold alone.
 
     Parameters
     ----------
@@ -405,16 +415,34 @@ def detect_hot_pixels(
     residual = image - _local_median(image)
 
     height, width = residual.shape
-    central = residual[height // 4 : 3 * height // 4, width // 4 : 3 * width // 4]
-    central = central.flatten()
+    rows = slice(height // 4, 3 * height // 4)
+    cols = slice(width // 4, 3 * width // 4)
+    central = residual[rows, cols].flatten()
     center = central.median()
-    noise_sd = _MAD_TO_STD * (central - center).abs().median()
-    if not bool(noise_sd > 0):
-        noise_sd = central.std()
+    deviation = (central - center).abs()
+    noise_sd = torch.maximum(
+        _MAD_TO_STD * deviation.median(),
+        _one_electron(image[rows, cols].flatten(), deviation),
+    )
     if not bool(noise_sd > 0):
         return torch.zeros_like(image, dtype=torch.bool)
 
     return (residual - center).abs() > threshold * noise_sd
+
+
+def _one_electron(values: torch.Tensor, deviation: torch.Tensor) -> torch.Tensor:
+    """Size of one electron in the units of `values`, 0 if it cannot be measured.
+
+    Electron counts are Poisson distributed, so their variance equals their mean, and in
+    an image scaled by any factor (gain, integer scaling) variance / mean is that
+    factor. `deviation` is each pixel's absolute difference from its local median.
+    """
+    n_kept = max(1, int(_ONE_ELECTRON_PIXEL_SHARE * deviation.numel()))
+    kept = deviation <= deviation.kthvalue(n_kept).values
+    mean = values[kept].mean()
+    if not bool(mean > 0):
+        return torch.zeros_like(mean)
+    return deviation[kept].square().mean() / mean
 
 
 def replace_hot_pixels(

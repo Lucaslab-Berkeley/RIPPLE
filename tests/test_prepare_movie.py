@@ -3,6 +3,8 @@
 # pylint: disable=redefined-outer-name
 # (pytest fixtures intentionally use same names as parameters)
 
+import sys
+
 import pytest
 import torch
 
@@ -271,6 +273,66 @@ def test_detect_hot_pixels_ignores_smooth_contrast_and_neighbours():
     expected[40, 30] = True
     expected[90, 100] = True
     assert torch.equal(found, expected)
+
+
+def _counts_and_gain(counts, size=512, seed=0, step=1.0):
+    """Poisson image at `counts` electrons/pixel, and a gain map of 1 +- 0.03.
+
+    The right half has `step` times the counts, e.g. vacuum next to ice.
+    """
+    generator = torch.Generator().manual_seed(seed)
+    level = torch.full((size, size), float(counts))
+    level[:, size // 2 :] *= step
+    image = torch.poisson(level, generator=generator)
+    return image, 1.0 + 0.03 * torch.randn(size, size, generator=generator)
+
+
+@pytest.mark.parametrize("scale", [1.0, 100.0])
+@pytest.mark.parametrize(
+    "counts",
+    [0.05, 0.1, 0.2, 0.4, 0.5, 0.55, 0.57, 0.6, 0.63, 0.65, 0.67, 0.7, 1, 1.6, 4, 40],
+)
+def test_detect_hot_pixels_keeps_real_electrons_at_any_dose(counts, scale):
+    """No real electron is flagged, however few counts the whole sum has.
+
+    At 0.55-0.65 counts per pixel most residuals are 0 or a small gain difference, so
+    the MAD alone puts the threshold below one electron.
+    """
+    image, gain = _counts_and_gain(counts)
+    assert not detect_hot_pixels(image * gain * scale).any()
+
+
+@pytest.mark.parametrize("counts", [0.05, 0.2, 0.58, 0.7, 4, 40])
+def test_detect_hot_pixels_finds_hot_pixels_at_any_dose(counts):
+    """Persistent hot pixels are found, and nothing else is, at every dose."""
+    image, gain = _counts_and_gain(counts, seed=5)
+    hot = torch.zeros_like(image, dtype=torch.bool)
+    hot[4::32, 4::32] = True  # 256 pixels, 0.1 % of the image
+    # 30 electrons in a sparse sum, 20 sd in a dense one
+    image[hot] += max(30.0, 20.0 * counts**0.5)
+    assert torch.equal(detect_hot_pixels(image * gain), hot)
+
+
+@pytest.mark.parametrize("counts", [0.7, 1, 1.6, 4, 14, 40])
+def test_one_electron_floor_does_not_act_on_dense_sums(counts, monkeypatch):
+    """From 0.7 counts per pixel up, the mask is the same as without the floor."""
+    image, gain = _counts_and_gain(counts, seed=6, step=3.0)
+    # Excesses from 0 to 40 sd, so some lie close to the threshold on either side
+    image[4::32, 4::32] += torch.linspace(0, 40, 256).view(16, 16) * counts**0.5
+    with_floor = detect_hot_pixels(image * gain)
+
+    # `ripple.core` exports the function `prepare_movie` under its module's name
+    module = sys.modules["ripple.core.prepare_movie"]
+    monkeypatch.setattr(module, "_one_electron", lambda values, _: values.new_zeros(()))
+    assert with_floor.any()
+    assert torch.equal(with_floor, detect_hot_pixels(image * gain))
+
+
+@pytest.mark.parametrize("counts", [0.0, 0.002])
+def test_detect_hot_pixels_nearly_empty_image(counts):
+    """An image with too few electrons to judge has no hot pixels."""
+    image, gain = _counts_and_gain(counts)
+    assert not detect_hot_pixels(image * gain).any()
 
 
 def test_detect_hot_pixels_rejects_non_2d():
